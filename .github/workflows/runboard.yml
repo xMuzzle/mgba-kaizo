@@ -96,8 +96,9 @@ jobs:
         run: |
           cd build
           mkdir Runboard-mGBA
-          ls qt/*.exe
-          cp "$(ls qt/*.exe | head -1)" Runboard-mGBA/mGBA.exe
+          EXE=$(find . -maxdepth 2 -name "mGBA.exe" -not -path "./Runboard-mGBA/*" | head -1)
+          echo "program: $EXE"
+          cp "$EXE" Runboard-mGBA/mGBA.exe
           windeployqt --no-translations Runboard-mGBA/mGBA.exe
           for i in 1 2 3; do
             for f in Runboard-mGBA/*.exe Runboard-mGBA/*.dll Runboard-mGBA/*/*.dll; do
