@@ -96,7 +96,8 @@ jobs:
         run: |
           cd build
           mkdir mGBA-Kaizo
-          cp qt/mGBA.exe mGBA-Kaizo/
+          ls qt/*.exe
+          cp "$(ls qt/*.exe | head -1)" mGBA-Kaizo/mGBA.exe
           windeployqt --no-translations mGBA-Kaizo/mGBA.exe
           for i in 1 2 3; do
             for f in mGBA-Kaizo/*.exe mGBA-Kaizo/*.dll mGBA-Kaizo/*/*.dll; do
