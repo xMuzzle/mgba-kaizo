@@ -96,12 +96,18 @@ void TrackerController::joinDialog() {
 	dialog->setAttribute(Qt::WA_DeleteOnClose);
 	dialog->setWindowTitle(tr("Join a tracker room"));
 	QVBoxLayout* layout = new QVBoxLayout(dialog);
-	QLabel* intro = new QLabel(tr("Enter your room code, or paste the invite link.\nYour run then shows up on the room's dashboard while you play."), dialog);
+	const QString site = server();
+	QLabel* intro = new QLabel(tr("Enter your room code, or paste the invite link.<br>Your run then shows up on the room's dashboard while you play.<br><br>"
+		"No room yet? Create one at <a href=\"%1\">%1</a>").arg(site.toHtmlEscaped()), dialog);
+	intro->setTextFormat(Qt::RichText);
+	intro->setOpenExternalLinks(true);
 	QLineEdit* edit = new QLineEdit(dialog);
 	edit->setPlaceholderText(tr("Room code"));
 	edit->setText(room());
 	QLabel* note = new QLabel(dialog);
 	note->setWordWrap(true);
+	note->setTextFormat(Qt::RichText);
+	note->setOpenExternalLinks(true);
 	QDialogButtonBox* buttons = new QDialogButtonBox(dialog);
 	QPushButton* join = buttons->addButton(tr("Join"), QDialogButtonBox::AcceptRole);
 	QPushButton* later = buttons->addButton(hasRoom() ? tr("Cancel") : tr("Play without the tracker"), QDialogButtonBox::RejectRole);
@@ -116,7 +122,11 @@ void TrackerController::joinDialog() {
 		}
 		dialog->reject();
 	});
-	connect(join, &QPushButton::clicked, dialog, [this, dialog, edit, note, join]() {
+	connect(join, &QPushButton::clicked, dialog, [this, dialog, edit, note, join, later]() {
+		if (join->property("done").toBool()) {
+			dialog->accept();
+			return;
+		}
 		QString code = edit->text().trimmed();
 		QRegularExpressionMatch link = QRegularExpression("/r/([A-Za-z0-9]+)").match(code);
 		if (link.hasMatch()) {
@@ -132,7 +142,7 @@ void TrackerController::joinDialog() {
 		QNetworkRequest request(QUrl(server() + "/api/r/" + code + "/players"));
 		request.setTransferTimeout(8000);
 		QNetworkReply* reply = m_net.get(request);
-		connect(reply, &QNetworkReply::finished, dialog, [this, dialog, reply, note, join, code]() {
+		connect(reply, &QNetworkReply::finished, dialog, [this, dialog, reply, note, join, later, edit, code]() {
 			reply->deleteLater();
 			join->setEnabled(true);
 			const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -145,7 +155,13 @@ void TrackerController::joinDialog() {
 					m_loaded = false;
 					emit needsReload();
 				}
-				dialog->accept();
+				// Show where the room's dashboard is before closing
+				const QString page = server() + "/r/" + code;
+				note->setText(tr("Joined room %1. Your dashboard:<br><a href=\"%2\">%2</a>").arg(code, page.toHtmlEscaped()));
+				edit->setEnabled(false);
+				later->hide();
+				join->setText(tr("Done"));
+				join->setProperty("done", true);
 			} else if (http == 404) {
 				note->setText(tr("There is no room with that code."));
 			} else if (http == 429) {
