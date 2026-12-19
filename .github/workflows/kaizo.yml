@@ -1,0 +1,128 @@
+name: Kaizo builds
+
+on:
+  push:
+    branches: [kaizo]
+    tags: ['kaizo-*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CMAKE_COMMON: >-
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    -DBUILD_SDL=OFF -DUSE_DISCORD_RPC=OFF -DUSE_FFMPEG=OFF -DUSE_ELF=OFF -DUSE_EDITLINE=OFF
+    -DUSE_MINIZIP=OFF -DBUILD_STATIC=ON -DBUILD_SHARED=OFF -DBUILD_SUITE=OFF -DBUILD_CINEMA=OFF
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: brew install qt@5 lua@5.4 libzip libpng libepoxy sqlite
+      - name: Build
+        run: |
+          mkdir build && cd build
+          cmake .. $CMAKE_COMMON -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5);$(brew --prefix lua@5.4)"
+          make -j4
+      - name: Package
+        run: |
+          cd build
+          "$(brew --prefix qt@5)/bin/macdeployqt" qt/mGBA.app
+          codesign --force --deep -s - qt/mGBA.app
+          ditto -c -k --keepParent qt/mGBA.app ../mGBA-Kaizo-macos-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mGBA-Kaizo-macos-arm64
+          path: mGBA-Kaizo-macos-arm64.zip
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential qtbase5-dev qtmultimedia5-dev qttools5-dev qttools5-dev-tools \
+            libqt5opengl5-dev libqt5svg5-dev liblua5.4-dev libpng-dev zlib1g-dev libzip-dev libsqlite3-dev libepoxy-dev \
+            libgl1-mesa-dev libpulse-dev libfuse2 file
+      - name: Build
+        run: |
+          mkdir build && cd build
+          cmake .. $CMAKE_COMMON -DCMAKE_INSTALL_PREFIX=/usr
+          make -j4
+          make install DESTDIR=$PWD/AppDir
+      - name: Package
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          cd build
+          curl -fsSLO https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSLO https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy*.AppImage
+          DESKTOP=$(find AppDir -name '*.desktop' | head -1)
+          ICON=$(find AppDir -path '*256*' -name '*.png' | head -1)
+          OUTPUT=mGBA-Kaizo-linux-x86_64.AppImage ./linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt --output appimage -d "$DESKTOP" -i "$ICON"
+          mv mGBA-Kaizo-linux-x86_64.AppImage ..
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mGBA-Kaizo-linux-x86_64
+          path: mGBA-Kaizo-linux-x86_64.AppImage
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-qt5-base mingw-w64-x86_64-qt5-multimedia mingw-w64-x86_64-qt5-tools mingw-w64-x86_64-qt5-svg
+            mingw-w64-x86_64-lua mingw-w64-x86_64-libpng mingw-w64-x86_64-zlib mingw-w64-x86_64-libzip
+            mingw-w64-x86_64-sqlite3 mingw-w64-x86_64-libepoxy mingw-w64-x86_64-openssl zip
+      - name: Build
+        run: |
+          mkdir build && cd build
+          cmake .. -G Ninja $CMAKE_COMMON
+          ninja
+      - name: Package
+        run: |
+          cd build
+          mkdir mGBA-Kaizo
+          cp qt/mGBA.exe mGBA-Kaizo/
+          windeployqt --no-translations --no-compiler-runtime mGBA-Kaizo/mGBA.exe
+          for i in 1 2 3; do
+            for f in mGBA-Kaizo/*.exe mGBA-Kaizo/*.dll mGBA-Kaizo/*/*.dll; do
+              ldd "$f" 2>/dev/null | grep -i '/mingw64/bin/' | awk '{print $3}'
+            done | sort -u | while read -r dll; do cp -n "$dll" mGBA-Kaizo/; done
+          done
+          cp -n /mingw64/bin/libssl-*.dll /mingw64/bin/libcrypto-*.dll mGBA-Kaizo/ || true
+          cp ../LICENSE mGBA-Kaizo/LICENSE.txt
+          zip -r ../mGBA-Kaizo-windows-x64.zip mGBA-Kaizo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mGBA-Kaizo-windows-x64
+          path: mGBA-Kaizo-windows-x64.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/kaizo-')
+    needs: [macos, linux, windows]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes "mGBA 0.10.5 with the Kaizo Tracker built in. Source for this build is this repository at this tag (MPL 2.0)." \
+            mGBA-Kaizo-macos-arm64.zip mGBA-Kaizo-linux-x86_64.AppImage mGBA-Kaizo-windows-x64.zip
