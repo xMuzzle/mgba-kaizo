@@ -30,7 +30,7 @@
 
 using namespace QGBA;
 
-static const char* const GROUP = "tracker";
+static const char* const TRACKER_GROUP = "tracker";
 static const char* const DEFAULT_SERVER = "https://kaizo.tgc-server.com";
 
 TrackerController::TrackerController(ConfigController* config, QWidget* window)
@@ -42,11 +42,11 @@ TrackerController::TrackerController(ConfigController* config, QWidget* window)
 }
 
 QString TrackerController::room() const {
-	return m_config->getQtOption("room", GROUP).toString();
+	return m_config->getQtOption("room", TRACKER_GROUP).toString();
 }
 
 QString TrackerController::server() const {
-	QString server = m_config->getQtOption("server", GROUP).toString();
+	QString server = m_config->getQtOption("server", TRACKER_GROUP).toString();
 	QUrl url(server);
 	const QString host = url.host();
 	const bool local = host == QLatin1String("localhost") || host == QLatin1String("127.0.0.1");
@@ -61,13 +61,13 @@ QString TrackerController::server() const {
 }
 
 QString TrackerController::seat() {
-	QString seat = m_config->getQtOption("seat", GROUP).toString();
+	QString seat = m_config->getQtOption("seat", TRACKER_GROUP).toString();
 	if (!QRegularExpression("^[0-9a-f]{12}$").match(seat).hasMatch()) {
 		seat.clear();
 		for (int i = 0; i < 12; ++i) {
 			seat += QString::number(QRandomGenerator::system()->bounded(16), 16);
 		}
-		m_config->setQtOption("seat", seat, GROUP);
+		m_config->setQtOption("seat", seat, TRACKER_GROUP);
 	}
 	return seat;
 }
@@ -85,7 +85,7 @@ void TrackerController::setStatus(const QString& status, bool show) {
 }
 
 void TrackerController::promptIfUnset() {
-	if (hasRoom() || m_config->getQtOption("declined", GROUP).toBool()) {
+	if (hasRoom() || m_config->getQtOption("declined", TRACKER_GROUP).toBool()) {
 		return;
 	}
 	joinDialog();
@@ -112,7 +112,7 @@ void TrackerController::joinDialog() {
 
 	connect(later, &QPushButton::clicked, dialog, [this, dialog]() {
 		if (!hasRoom()) {
-			m_config->setQtOption("declined", true, GROUP);
+			m_config->setQtOption("declined", true, TRACKER_GROUP);
 		}
 		dialog->reject();
 	});
@@ -138,8 +138,8 @@ void TrackerController::joinDialog() {
 			const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 			if (reply->error() == QNetworkReply::NoError && http == 200) {
 				const bool changed = code != room();
-				m_config->setQtOption("room", code, GROUP);
-				m_config->setQtOption("declined", false, GROUP);
+				m_config->setQtOption("room", code, TRACKER_GROUP);
+				m_config->setQtOption("declined", false, TRACKER_GROUP);
 				setStatus(tr("joined room %1").arg(code));
 				if (changed) {
 					m_loaded = false;
@@ -163,7 +163,7 @@ void TrackerController::leave() {
 	if (!hasRoom()) {
 		return;
 	}
-	m_config->setQtOption("room", QString(), GROUP);
+	m_config->setQtOption("room", QString(), TRACKER_GROUP);
 	m_loaded = false;
 	setStatus(tr("left the room"));
 	emit needsReload();
