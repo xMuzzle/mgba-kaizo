@@ -1,4 +1,4 @@
-/* Kaizo Tracker fork: joins a tracker room and runs the tracker without the player loading a script.
+/* Runboard build of mGBA: joins a tracker room and runs the tracker without the player loading a script.
  *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -31,7 +31,7 @@
 using namespace QGBA;
 
 static const char* const TRACKER_GROUP = "tracker";
-static const char* const DEFAULT_SERVER = "https://kaizo.tgc-server.com";
+static const char* const DEFAULT_SERVER = "https://runboard.tgc-server.com";
 
 TrackerController::TrackerController(ConfigController* config, QWidget* window)
 	: QObject(window)
@@ -80,7 +80,7 @@ void TrackerController::setStatus(const QString& status, bool show) {
 	m_status = status;
 	emit statusChanged(status);
 	if (show) {
-		emit message(tr("Tracker: %1").arg(status));
+		emit message(tr("Runboard: %1").arg(status));
 	}
 }
 
@@ -94,7 +94,7 @@ void TrackerController::promptIfUnset() {
 void TrackerController::joinDialog() {
 	QDialog* dialog = new QDialog(m_window);
 	dialog->setAttribute(Qt::WA_DeleteOnClose);
-	dialog->setWindowTitle(tr("Join a tracker room"));
+	dialog->setWindowTitle(tr("Join a Runboard room"));
 	QVBoxLayout* layout = new QVBoxLayout(dialog);
 	const QString site = server();
 	QLabel* intro = new QLabel(tr("Enter your room code, or paste the invite link.<br>Your run then shows up on the room's dashboard while you play.<br><br>"
@@ -110,7 +110,7 @@ void TrackerController::joinDialog() {
 	note->setOpenExternalLinks(true);
 	QDialogButtonBox* buttons = new QDialogButtonBox(dialog);
 	QPushButton* join = buttons->addButton(tr("Join"), QDialogButtonBox::AcceptRole);
-	QPushButton* later = buttons->addButton(hasRoom() ? tr("Cancel") : tr("Play without the tracker"), QDialogButtonBox::RejectRole);
+	QPushButton* later = buttons->addButton(hasRoom() ? tr("Cancel") : tr("Play without Runboard"), QDialogButtonBox::RejectRole);
 	layout->addWidget(intro);
 	layout->addWidget(edit);
 	layout->addWidget(note);
@@ -167,7 +167,7 @@ void TrackerController::joinDialog() {
 			} else if (http == 429) {
 				note->setText(tr("Too many tries. Wait a minute and try again."));
 			} else {
-				note->setText(tr("Could not reach the tracker server (%1).").arg(reply->errorString()));
+				note->setText(tr("Could not reach Runboard (%1).").arg(reply->errorString()));
 			}
 		});
 	});
@@ -211,7 +211,7 @@ void TrackerController::gameStarted(std::shared_ptr<CoreController> controller, 
 		core->getGameCode(core, code);
 	}
 	if (!QString::fromLatin1(code).contains(QLatin1String("BPEE"))) {
-		setStatus(tr("this game is not Pokémon Emerald, so the tracker is off"), false);
+		setStatus(tr("this game is not Pokémon Emerald, so Runboard is off"), false);
 		return;
 	}
 	fetchScript();
@@ -260,7 +260,7 @@ void TrackerController::loadScript(const QByteArray& source, bool cached) {
 		m_loaded = true;
 		setStatus(cached ? tr("room %1 (offline copy), connecting…").arg(room()) : tr("room %1, connecting…").arg(room()));
 	} else {
-		setStatus(tr("the tracker failed to start"));
+		setStatus(tr("Runboard failed to start"));
 	}
 #else
 	Q_UNUSED(source);

@@ -989,7 +989,7 @@ if(BUILD_OPENEMU)
 	install(TARGETS ${BINARY_NAME}-openemu LIBRARY DESTINATION ${OE_LIBDIR} COMPONENT ${BINARY_NAME}.oecoreplugin NAMELINK_SKIP)
 endif()
 
-# Kaizo Tracker fork: mGBA's own updater is off. It would replace this build with an official one.
+# Runboard build: mGBA's own updater is off. It would replace this build with an official one.
 set(BUILD_UPDATER OFF)
 
 if(BUILD_UPDATER)

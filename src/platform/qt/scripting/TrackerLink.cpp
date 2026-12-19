@@ -1,4 +1,4 @@
-/* Kaizo Tracker fork: a persistent, encrypted WebSocket link scripts can use.
+/* Runboard build: a persistent, encrypted WebSocket link scripts can use.
  *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -150,7 +150,7 @@ void TrackerLink::start() {
 	const bool local = host == QLatin1String("localhost") || host == QLatin1String("127.0.0.1") || host == QLatin1String("::1");
 	if (host.isEmpty() || (scheme != QLatin1String("wss") && !(scheme == QLatin1String("ws") && local))) {
 		// Unencrypted links are only allowed to this computer
-		emit statusChanged(tr("Tracker link: refused %1 (only wss:// is allowed)").arg(m_url.toString(QUrl::RemoveQuery)));
+		emit statusChanged(tr("Runboard link: refused %1 (only wss:// is allowed)").arg(m_url.toString(QUrl::RemoveQuery)));
 		QMutexLocker locker(&m_mutex);
 		m_want = false;
 		m_state = CLOSED;
@@ -196,7 +196,7 @@ void TrackerLink::onConnected() {
 	}
 	QByteArray request = "GET " + path + " HTTP/1.1\r\nHost: " + hostHeader +
 		"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + m_key +
-		"\r\nSec-WebSocket-Version: 13\r\nUser-Agent: mGBA-Kaizo\r\n\r\n";
+		"\r\nSec-WebSocket-Version: 13\r\nUser-Agent: mGBA-Runboard\r\n\r\n";
 	m_socket->write(request);
 	m_lastHeard.start();
 }
@@ -237,7 +237,7 @@ void TrackerLink::onReadyRead() {
 			m_state = OPEN;
 		}
 		m_ping.start();
-		emit statusChanged(tr("Tracker link: connected"));
+		emit statusChanged(tr("Runboard link: connected"));
 		pump();
 	}
 	if (!readFrames()) {
@@ -398,7 +398,7 @@ void TrackerLink::drop(const QString& why) {
 		m_state = want ? CONNECTING : CLOSED;
 	}
 	if (had && !why.isEmpty()) {
-		emit statusChanged(tr("Tracker link: %1").arg(why));
+		emit statusChanged(tr("Runboard link: %1").arg(why));
 	}
 	if (want && !why.isNull() && !m_retry.isActive()) {
 		m_retry.start(m_backoff);

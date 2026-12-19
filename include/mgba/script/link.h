@@ -1,4 +1,4 @@
-/* Kaizo Tracker fork: a persistent, encrypted link from scripts to a tracker server.
+/* Runboard build: a persistent, encrypted link from scripts to a tracker server.
  *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this

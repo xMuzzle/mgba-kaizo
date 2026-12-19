@@ -103,7 +103,7 @@ Window::Window(CoreManager* manager, ConfigController* config, int playerId, QWi
 
 #ifdef ENABLE_SCRIPTING
 	if (playerId == 0) {
-		// Kaizo Tracker fork: the built-in tracker belongs to the first window
+		// Runboard build: the built-in tracker belongs to the first window
 		m_tracker = new TrackerController(m_config, this);
 		connect(m_tracker, &TrackerController::message, this, [this](const QString& message) {
 			if (m_display) {
@@ -680,7 +680,7 @@ void Window::consoleOpen() {
 
 #ifdef ENABLE_SCRIPTING
 void Window::trackerStart() {
-	// Kaizo Tracker fork: run the tracker for the joined room, no script for the player to load
+	// Runboard build: run the tracker for the joined room, no script for the player to load
 	if (!m_tracker || !m_tracker->hasRoom() || !m_controller) {
 		return;
 	}
@@ -1713,8 +1713,8 @@ void Window::setupMenu(QMenuBar* menubar) {
 #ifdef ENABLE_SCRIPTING
 	m_actions.addAction(tr("Scripting..."), "scripting", this, &Window::scriptingOpen, "tools");
 	if (m_tracker) {
-		// Kaizo Tracker fork
-		m_actions.addMenu(tr("Trac&ker"), "tracker");
+		// Runboard build
+		m_actions.addMenu(tr("&Runboard"), "tracker");
 		m_actions.addAction(tr("Join or change room..."), "trackerJoin", m_tracker, &TrackerController::joinDialog, "tracker");
 		m_actions.addAction(tr("Open the room dashboard"), "trackerDashboard", m_tracker, &TrackerController::openDashboard, "tracker");
 		m_actions.addAction(tr("Leave the room"), "trackerLeave", m_tracker, &TrackerController::leave, "tracker");
@@ -2205,7 +2205,7 @@ void Window::setController(CoreController* controller, const QString& fname) {
 		m_scripting->setController(m_controller);
 	}
 	if (startScript.canConvert(QMetaType::QString)) {
-		// Kaizo Tracker fork: load the script once the game is running
+		// Runboard build: load the script once the game is running
 		QString path = startScript.toString();
 		connect(m_controller.get(), &CoreController::started, this, [this, path]() {
 			if (m_scripting && !m_scripting->loadFile(path)) {

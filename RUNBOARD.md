@@ -1,11 +1,11 @@
-# mGBA, Kaizo Tracker build
+# Runboard build of mGBA
 
-This is mGBA 0.10.5 with a tracker for multi-player Pokémon Emerald Kaizo Nuzlocke runs built in.
+This is mGBA 0.10.5 with Runboard built in: live run tracking on https://runboard.tgc-server.com (first supported game: Pokémon Emerald Kaizo, multi-player Nuzlocke runs).
 It is not an official mGBA release. mGBA is by Jeffrey Pfau and contributors: https://mgba.io
 
 ## What is different from mGBA 0.10.5
 
-- **Tracker menu and join window.** On first launch it asks for a room code. After that, starting
+- **Runboard menu and join window.** On first launch it asks for a room code. After that, starting
   Pokémon Emerald connects your run to the room's dashboard. There is no script to load.
 - **Encrypted live link.** A persistent WebSocket over TLS to the tracker server
   (`src/platform/qt/scripting/TrackerLink.cpp`), exposed to scripts as the global `link`
