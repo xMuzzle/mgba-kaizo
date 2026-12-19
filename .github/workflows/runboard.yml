@@ -102,12 +102,18 @@ jobs:
           WDQ=$(command -v windeployqt || command -v windeployqt-qt5 || find /ucrt64 -name "windeployqt*.exe" | head -1)
           echo "deploy tool: $WDQ"
           "$WDQ" --no-translations --no-angle --no-opengl-sw Runboard-mGBA/mGBA.exe
+          # copy every DLL the program and its plugins need from the toolchain, three passes for DLLs of DLLs
           for i in 1 2 3; do
-            for f in Runboard-mGBA/*.exe Runboard-mGBA/*.dll Runboard-mGBA/*/*.dll; do
-              ldd "$f" 2>/dev/null | grep -i '/ucrt64/bin/' | awk '{print $3}'
-            done | sort -u | while read -r dll; do cp -n "$dll" Runboard-mGBA/; done
+            find Runboard-mGBA -name '*.exe' -o -name '*.dll' | while read -r f; do
+              ldd "$f" 2>/dev/null | grep -i '/ucrt64/bin/' | awk '{print $3}' || true
+            done | sort -u | while read -r dll; do
+              [ -e "Runboard-mGBA/$(basename "$dll")" ] || cp "$dll" Runboard-mGBA/
+            done
           done
-          cp -n /ucrt64/bin/libssl-*.dll /ucrt64/bin/libcrypto-*.dll Runboard-mGBA/ || true
+          for dll in /ucrt64/bin/libssl-*.dll /ucrt64/bin/libcrypto-*.dll; do
+            [ -e "$dll" ] && [ ! -e "Runboard-mGBA/$(basename "$dll")" ] && cp "$dll" Runboard-mGBA/ || true
+          done
+          ls Runboard-mGBA
           cp ../LICENSE Runboard-mGBA/LICENSE.txt
           zip -r ../Runboard-mGBA-windows-x64.zip Runboard-mGBA
       - uses: actions/upload-artifact@v4
