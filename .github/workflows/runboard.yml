@@ -99,7 +99,9 @@ jobs:
           EXE=$(find . -maxdepth 2 -name "mGBA.exe" -not -path "./Runboard-mGBA/*" | head -1)
           echo "program: $EXE"
           cp "$EXE" Runboard-mGBA/mGBA.exe
-          windeployqt --no-translations Runboard-mGBA/mGBA.exe
+          WDQ=$(command -v windeployqt || command -v windeployqt-qt5 || find /ucrt64 -name "windeployqt*.exe" | head -1)
+          echo "deploy tool: $WDQ"
+          "$WDQ" --no-translations Runboard-mGBA/mGBA.exe
           for i in 1 2 3; do
             for f in Runboard-mGBA/*.exe Runboard-mGBA/*.dll Runboard-mGBA/*/*.dll; do
               ldd "$f" 2>/dev/null | grep -i '/ucrt64/bin/' | awk '{print $3}'
