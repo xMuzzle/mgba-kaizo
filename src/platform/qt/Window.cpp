@@ -678,29 +678,20 @@ void Window::consoleOpen() {
 }
 #endif
 
-#ifdef ENABLE_SCRIPTING
 void Window::trackerStart() {
-	// Runboard build: run the tracker for the joined room, no script for the player to load
-	if (!m_tracker || !m_tracker->hasRoom() || !m_controller) {
+	// Runboard build: report the game to the joined room; nothing for the player to load
+	if (!m_tracker || !m_controller) {
 		return;
 	}
-	if (!m_scripting) {
-		m_scripting = std::make_unique<ScriptingController>();
-		m_scripting->setController(m_controller);
-	}
-	connect(m_scripting.get(), &ScriptingController::log, m_tracker, &TrackerController::scriptLog, Qt::UniqueConnection);
-	connect(m_scripting.get(), &ScriptingController::warn, m_tracker, &TrackerController::scriptLog, Qt::UniqueConnection);
-	m_tracker->gameStarted(m_controller, m_scripting.get());
+	m_tracker->gameStarted(m_controller);
 }
 
 void Window::trackerReload() {
 	// The room changed: drop the running tracker and start the new room's
-	if (m_scripting) {
-		m_scripting->reset();
-	}
 	trackerStart();
 }
 
+#ifdef ENABLE_SCRIPTING
 void Window::scriptingOpen() {
 	if (!m_scripting) {
 		m_scripting = std::make_unique<ScriptingController>();
@@ -930,9 +921,7 @@ void Window::toggleFullScreen() {
 }
 
 void Window::gameStarted() {
-#ifdef ENABLE_SCRIPTING
 	trackerStart();
-#endif
 	for (Action* action : m_gameActions) {
 		action->setEnabled(true);
 	}

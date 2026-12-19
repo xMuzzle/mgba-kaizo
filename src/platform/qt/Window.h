@@ -118,10 +118,11 @@ public slots:
 	void gdbOpen();
 #endif
 
-#ifdef ENABLE_SCRIPTING
-	void scriptingOpen();
 	void trackerStart();
 	void trackerReload();
+
+#ifdef ENABLE_SCRIPTING
+	void scriptingOpen();
 #endif
 
 protected:

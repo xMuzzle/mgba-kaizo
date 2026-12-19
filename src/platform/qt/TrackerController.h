@@ -5,11 +5,15 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #pragma once
 
+#include <QByteArray>
+#include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QString>
 
 #include <memory>
+
+struct mCore;
 
 class QWidget;
 
@@ -17,7 +21,7 @@ namespace QGBA {
 
 class ConfigController;
 class CoreController;
-class ScriptingController;
+class TrackerLink;
 
 class TrackerController : public QObject {
 Q_OBJECT
@@ -30,15 +34,15 @@ public:
 	bool hasRoom() const { return !room().isEmpty(); }
 	QString status() const { return m_status; }
 
-	// Called every time a game starts. Loads the tracker for the joined room once per scripting context.
-	void gameStarted(std::shared_ptr<CoreController> controller, ScriptingController* scripting);
+	// Called every time a game starts. Starts reporting to the joined room.
+	void gameStarted(std::shared_ptr<CoreController> controller);
+	void stop();
 
 public slots:
 	void promptIfUnset();
 	void joinDialog();
 	void leave();
 	void openDashboard();
-	void scriptLog(const QString& line);
 
 signals:
 	void message(const QString&);
@@ -48,17 +52,63 @@ signals:
 private:
 	void setStatus(const QString& status, bool show = true);
 	QString seat();
-	QString cachePath() const;
-	void fetchScript();
-	void loadScript(const QByteArray& source, bool cached);
+	void fetchRoom();
+	void begin(const QString& key, const QString& link);
+
+	// The tracker itself. Everything below reads the running game's memory and only runs while the core is paused for it.
+	struct Mon;
+	void onFrame();
+	void onReset();
+	void tick(mCore* core);
+	bool decode(mCore* core, quint32 address, Mon* out) const;
+	QString decodeBox(mCore* core, quint32 address, int slot) const;
+	void readBox(mCore* core);
+	QString readBattle(mCore* core);
+	void captureFoe(mCore* core, bool trainer);
+	void snapshot(mCore* core);
+	bool nameChosen(mCore* core) const;
+	QString playerName(mCore* core) const;
+	void push(mCore* core);
+	void drainLink();
 
 	ConfigController* m_config;
 	QWidget* m_window;
 	QNetworkAccessManager m_net;
-	ScriptingController* m_scripting = nullptr;
-	bool m_loaded = false;
 	bool m_fetching = false;
 	QString m_status;
+
+	std::shared_ptr<CoreController> m_controller;
+	TrackerLink* m_link = nullptr;
+	bool m_running = false;
+	QString m_key;
+	QString m_linkBase;
+	QString m_linkName;
+
+	qint64 m_frames = 0;
+	int m_lastVb = -1;
+	qint64 m_lastTick = -1000000000;
+	quint32 m_lastEnemy = 0;
+	quint32 m_candidate = 0;
+	qint64 m_candidateAt = -1;
+	QString m_foe = QStringLiteral("null");
+	int m_foeSeq = 0;
+	bool m_hasEncounter = false;
+	QString m_encounter;
+	int m_encounterSeq = 0;
+	QString m_last;
+	QString m_pending;
+	QString m_box;
+	QString m_lastBox;
+	bool m_boxDirty = false;
+	qint64 m_lastPush = -1000000000;
+	qint64 m_lastPushTime = 0;
+	qint64 m_lastSaveTime = 0;
+	int m_slot = 0;
+	bool m_saveDue = false;
+	bool m_saidWaiting = false;
+	bool m_saidConnected = false;
+	bool m_saidFull = false;
+	bool m_saidMismatch = false;
 };
 
 }

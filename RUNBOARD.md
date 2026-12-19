@@ -10,8 +10,9 @@ It is not an official mGBA release. mGBA is by Jeffrey Pfau and contributors: ht
 - **Encrypted live link.** A persistent WebSocket over TLS to the tracker server
   (`src/platform/qt/scripting/TrackerLink.cpp`), exposed to scripts as the global `link`
   (`src/script/link.c`). Unencrypted links are refused except to this computer.
-- **Tracker logic is fetched from the server** over HTTPS when a game starts and kept as an offline
-  copy (`src/platform/qt/TrackerController.cpp`). It runs in mGBA's scripting engine.
+- **Built-in tracker.** The tracker is native C++ (`src/platform/qt/TrackerController.cpp`): it reads the game's
+  memory a few times a second and sends changes to the room. It asks the server only where to connect
+  (`/r/<code>/link.json`); no code is downloaded and no script runs.
 - **`--script FILE`** loads a script when the first game starts.
 - **mGBA's own updater is off**, so this build is never replaced by an official one.
 

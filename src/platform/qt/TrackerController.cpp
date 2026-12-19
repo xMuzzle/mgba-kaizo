@@ -7,10 +7,12 @@
 
 #include "ConfigController.h"
 #include "CoreController.h"
-#include "VFileDevice.h"
 #ifdef ENABLE_SCRIPTING
-#include "scripting/ScriptingController.h"
+#include "scripting/TrackerLink.h"
 #endif
+
+#include <mgba/core/core.h>
+#include <mgba/core/thread.h>
 
 #include <functional>
 
@@ -19,10 +21,11 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QDir>
-#include <QFile>
+#include <QDateTime>
 #include <QFontDatabase>
 #include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -30,7 +33,7 @@
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QRegularExpression>
-#include <QSaveFile>
+#include <QStringList>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -236,10 +239,6 @@ QString TrackerController::seat() {
 	return seat;
 }
 
-QString TrackerController::cachePath() const {
-	return QDir(ConfigController::configDir()).filePath("tracker-" + room() + ".lua");
-}
-
 void TrackerController::setStatus(const QString& status, bool show) {
 	m_status = status;
 	emit statusChanged(status);
@@ -334,7 +333,6 @@ void TrackerController::joinDialog() {
 				m_config->setQtOption("declined", false, TRACKER_GROUP);
 				setStatus(tr("joined the room"));
 				if (changed) {
-					m_loaded = false;
 					emit needsReload();
 				}
 				// Link to the room's dashboard before closing; the link's text leaves the code out
@@ -377,7 +375,7 @@ void TrackerController::leave() {
 		return;
 	}
 	m_config->setQtOption("room", QString(), TRACKER_GROUP);
-	m_loaded = false;
+	stop();
 	setStatus(tr("left the room"));
 	emit needsReload();
 }
@@ -391,16 +389,555 @@ void TrackerController::openDashboard() {
 	}
 }
 
-void TrackerController::scriptLog(const QString& line) {
-	if (!m_loaded) {
-		return;
-	}
-	setStatus(line);
+// ---- The tracker ----
+// A native port of the Lua tracker (kaizo_tracker.lua v25). It reads Pokémon Emerald's memory a few times a second
+// and sends a snapshot to the room over the encrypted live link whenever something changed.
+
+namespace {
+const int TRACKER_VERSION = 26;
+const int STEP = 5; // frames between looks at the game
+const int AUTOSAVE_SECONDS = 60;
+const int SAVE_SLOTS[] = { 7, 8, 9 };
+
+const quint32 SB1P = 0x03005D8C, SB2P = 0x03005D90, STORP = 0x03005D94;
+const quint32 PARTY = 0x020244EC, PCOUNT = 0x020244E9, ENEMY = 0x02024744, BTF = 0x02022FEC;
+const quint32 FLAGS_OFF = 0x1270, BADGE1 = 0x867;
+// Live battle state. gMain.inBattle is bit 1 of INBATTLE; gDisableStructs are 0x1C each with isFirstTurn at +0x16;
+// gBattleResources holds the battleHistory pointer at +0x18.
+const quint32 INBATTLE = 0x030026F9;
+const quint32 BMONS = 0x02024084, BCOUNT = 0x0202406C, BIDX = 0x0202406E, BSIDE = 0x0202428E, BTIMER = 0x02024294, BWEATHER = 0x020243CC;
+const quint32 BDISABLE = 0x020242BC, BRES = 0x020244A8;
+const char* const ORDER[24] = { "GAEM", "GAME", "GEAM", "GEMA", "GMAE", "GMEA", "AGEM", "AGME", "AEGM", "AEMG", "AMGE", "AMEG",
+	"EGAM", "EGMA", "EAGM", "EAMG", "EMGA", "EMAG", "MGAE", "MGEA", "MAGE", "MAEG", "MEGA", "MEAG" };
+
+bool inRam(quint32 pointer) {
+	return pointer >= 0x02000000 && pointer < 0x02040000;
 }
 
-void TrackerController::gameStarted(std::shared_ptr<CoreController> controller, ScriptingController* scripting) {
-	m_scripting = scripting;
-	if (!hasRoom() || m_loaded || m_fetching || !controller || !scripting) {
+quint32 r8(mCore* core, quint32 address) {
+	return core->busRead8(core, address) & 0xFF;
+}
+
+quint32 r16(mCore* core, quint32 address) {
+	return core->busRead16(core, address) & 0xFFFF;
+}
+
+quint32 r32(mCore* core, quint32 address) {
+	return core->busRead32(core, address);
+}
+
+QByteArray range(mCore* core, quint32 address, int length) {
+	QByteArray out(length, 0);
+	for (int i = 0; i < length; ++i) {
+		out[i] = static_cast<char>(core->busRead8(core, address + i));
+	}
+	return out;
+}
+
+quint32 u8(const QByteArray& raw, int at) {
+	return static_cast<quint8>(raw[at]);
+}
+
+quint32 u16(const QByteArray& raw, int at) {
+	return u8(raw, at) | (u8(raw, at + 1) << 8);
+}
+
+quint32 u32(const QByteArray& raw, int at) {
+	return u16(raw, at) | (u16(raw, at + 2) << 16);
+}
+
+// The 48 encrypted bytes of a Pokémon, decrypted; `where` gives the offset of each of its four 12-byte parts
+QByteArray decrypt(const QByteArray& raw, quint32 pers, quint32 otid, int* g, int* a, int* e, int* m) {
+	const quint32 key = pers ^ otid;
+	QByteArray dec(48, 0);
+	for (int i = 0; i < 12; ++i) {
+		const quint32 word = u32(raw, 0x20 + i * 4) ^ key;
+		dec[i * 4] = static_cast<char>(word & 0xFF);
+		dec[i * 4 + 1] = static_cast<char>((word >> 8) & 0xFF);
+		dec[i * 4 + 2] = static_cast<char>((word >> 16) & 0xFF);
+		dec[i * 4 + 3] = static_cast<char>((word >> 24) & 0xFF);
+	}
+	const char* order = ORDER[pers % 24];
+	for (int i = 0; i < 4; ++i) {
+		switch (order[i]) {
+		case 'G': *g = i * 12; break;
+		case 'A': *a = i * 12; break;
+		case 'E': *e = i * 12; break;
+		case 'M': *m = i * 12; break;
+		}
+	}
+	return dec;
+}
+
+// The game's own text encoding, bytes [from, to) of raw. `full` also maps spaces and punctuation.
+QString gameText(const QByteArray& raw, int from, int to, bool full) {
+	QString out;
+	for (int i = from; i < to; ++i) {
+		const quint32 c = u8(raw, i);
+		if (c == 0xFF) {
+			break;
+		}
+		if (c >= 0xBB && c <= 0xD4) {
+			out += QChar('A' + (c - 0xBB));
+		} else if (c >= 0xD5 && c <= 0xEE) {
+			out += QChar('a' + (c - 0xD5));
+		} else if (c >= 0xA1 && c <= 0xAA) {
+			out += QChar('0' + (c - 0xA1));
+		} else if (full) {
+			switch (c) {
+			case 0x00: out += ' '; break;
+			case 0xAB: out += '!'; break;
+			case 0xAC: out += '?'; break;
+			case 0xAD: out += '.'; break;
+			case 0xAE: out += '-'; break;
+			case 0xB3:
+			case 0xB4: out += '\''; break;
+			}
+		}
+	}
+	return out;
+}
+
+QString list(const QStringList& items) {
+	return "[" + items.join(",") + "]";
+}
+
+QString numbers(std::initializer_list<quint32> values) {
+	QStringList items;
+	for (quint32 value : values) {
+		items << QString::number(value);
+	}
+	return list(items);
+}
+}
+
+struct TrackerController::Mon {
+	quint32 pers = 0, species = 0, level = 0, hp = 0, maxhp = 0;
+	QString json;
+};
+
+bool TrackerController::decode(mCore* core, quint32 address, Mon* out) const {
+	const QByteArray raw = range(core, address, 100);
+	const quint32 pers = u32(raw, 0), otid = u32(raw, 4);
+	if (!pers && !otid) {
+		return false;
+	}
+	int g = 0, a = 0, e = 0, m = 0;
+	const QByteArray dec = decrypt(raw, pers, otid, &g, &a, &e, &m);
+	const quint32 species = u16(dec, g);
+	if (species < 1 || species > 411) {
+		return false;
+	}
+	QStringList moves;
+	for (int i = 0; i < 4; ++i) {
+		const quint32 id = u16(dec, a + i * 2);
+		if (id > 0 && id < 355) {
+			moves << QString::number(id);
+		}
+	}
+	const quint32 ivs = u32(dec, m + 4);
+	out->pers = pers;
+	out->species = species;
+	out->level = u8(raw, 0x54);
+	out->hp = u16(raw, 0x56);
+	out->maxhp = u16(raw, 0x58);
+	out->json = QStringLiteral("{\"nick\":\"%1\",\"pers\":%2,\"sid\":%3,\"level\":%4,\"hp\":%5,\"maxhp\":%6,\"abil\":%7,\"moves\":%8,\"item\":%9,")
+		.arg(gameText(raw, 8, 18, true)).arg(pers).arg(species).arg(out->level).arg(out->hp).arg(out->maxhp).arg((ivs >> 31) & 1).arg(list(moves)).arg(u16(dec, g + 2))
+		+ QStringLiteral("\"fr\":%1,\"iv\":%2,\"ev\":%3,\"st\":%4,\"s1\":%5}")
+		.arg(u8(dec, g + 9))
+		.arg(numbers({ ivs & 31, (ivs >> 5) & 31, (ivs >> 10) & 31, (ivs >> 15) & 31, (ivs >> 20) & 31, (ivs >> 25) & 31 }))
+		.arg(numbers({ u8(dec, e), u8(dec, e + 1), u8(dec, e + 2), u8(dec, e + 3), u8(dec, e + 4), u8(dec, e + 5) }))
+		.arg(numbers({ out->maxhp, u16(raw, 0x5A), u16(raw, 0x5C), u16(raw, 0x5E), u16(raw, 0x60), u16(raw, 0x62) }))
+		.arg(u32(raw, 0x50));
+	return true;
+}
+
+// A boxed Pokémon carries experience, not a level; the server works the level out
+QString TrackerController::decodeBox(mCore* core, quint32 address, int slot) const {
+	const QByteArray raw = range(core, address, 80);
+	const quint32 pers = u32(raw, 0), otid = u32(raw, 4);
+	if (!pers && !otid) {
+		return QString();
+	}
+	int g = 0, a = 0, e = 0, m = 0;
+	const QByteArray dec = decrypt(raw, pers, otid, &g, &a, &e, &m);
+	const quint32 species = u16(dec, g);
+	if (species < 1 || species > 411) {
+		return QString();
+	}
+	const quint32 ivs = u32(dec, m + 4);
+	if ((ivs >> 30) & 1) {
+		return QString(); // an egg
+	}
+	QStringList moves;
+	for (int i = 0; i < 4; ++i) {
+		const quint32 id = u16(dec, a + i * 2);
+		if (id > 0 && id < 355) {
+			moves << QString::number(id);
+		}
+	}
+	return QStringLiteral("{\"slot\":%1,\"pers\":%2,\"sid\":%3,\"exp\":%4,\"item\":%5,\"abil\":%6,\"moves\":%7,\"iv\":%8,\"ev\":%9,")
+		.arg(slot).arg(pers).arg(species).arg(u32(dec, g + 4)).arg(u16(dec, g + 2)).arg((ivs >> 31) & 1).arg(list(moves))
+		.arg(numbers({ ivs & 31, (ivs >> 5) & 31, (ivs >> 10) & 31, (ivs >> 15) & 31, (ivs >> 20) & 31, (ivs >> 25) & 31 }))
+		.arg(numbers({ u8(dec, e), u8(dec, e + 1), u8(dec, e + 2), u8(dec, e + 3), u8(dec, e + 4), u8(dec, e + 5) }))
+		+ QStringLiteral("\"nick\":\"%1\"}").arg(gameText(raw, 8, 18, false));
+}
+
+// PC boxes: sent only when they change
+void TrackerController::readBox(mCore* core) {
+	const quint32 storage = r32(core, STORP);
+	if (!inRam(storage)) {
+		return;
+	}
+	QStringList mons;
+	for (int i = 0; i < 420; ++i) {
+		const QString mon = decodeBox(core, storage + 4 + i * 80, i);
+		if (!mon.isEmpty()) {
+			mons << mon;
+		}
+	}
+	const QString box = list(mons);
+	if (box != m_lastBox) {
+		m_lastBox = box;
+		m_box = box;
+		m_boxDirty = true;
+	}
+}
+
+QString TrackerController::readBattle(mCore* core) {
+	const QString none = QStringLiteral("null");
+	if (!(r8(core, INBATTLE) & 2)) {
+		return none;
+	}
+	const int count = r8(core, BCOUNT);
+	if (count < 2 || count > 4) {
+		return none;
+	}
+	QStringList battlers;
+	for (int b = 0; b < count; ++b) {
+		const QByteArray raw = range(core, BMONS + b * 0x58, 0x58);
+		const quint32 species = u16(raw, 0), hp = u16(raw, 0x28), level = u8(raw, 0x2A), maxhp = u16(raw, 0x2C);
+		if (species < 1 || species > 411 || level < 1 || level > 100 || maxhp < 1 || hp > maxhp) {
+			return none;
+		}
+		const quint32 index = r16(core, BIDX + b * 2);
+		if (b == 0) {
+			// The player's first battler must match the party slot it claims to come from, or these addresses are wrong
+			Mon mine;
+			if (index >= 6 || !decode(core, PARTY + index * 100, &mine) || mine.level != level || mine.maxhp != maxhp) {
+				if (!m_saidMismatch) {
+					m_saidMismatch = true;
+					setStatus(tr("the battle did not match the party; battle details are not being sent"), false);
+				}
+				return none;
+			}
+		}
+		QStringList stages;
+		for (int i = 0; i < 8; ++i) {
+			stages << QString::number(static_cast<int>(u8(raw, 0x18 + i)) - 6);
+		}
+		battlers << QStringLiteral("{\"b\":%1,\"pi\":%2,\"sid\":%3,\"level\":%4,\"hp\":%5,\"maxhp\":%6,\"st\":%7,\"stg\":%8,\"ab\":%9,")
+			.arg(b).arg(index).arg(species).arg(level).arg(hp).arg(maxhp)
+			.arg(numbers({ u16(raw, 2), u16(raw, 4), u16(raw, 6), u16(raw, 8), u16(raw, 10) }))
+			.arg(list(stages)).arg(u8(raw, 0x20))
+			+ QStringLiteral("\"ty\":%1,\"s1\":%2,\"s2\":%3,\"item\":%4,\"pers\":%5,\"mv\":%6,\"pp\":%7,\"ft\":%8}")
+			.arg(numbers({ u8(raw, 0x21), u8(raw, 0x22) })).arg(u32(raw, 0x4C)).arg(u32(raw, 0x50)).arg(u16(raw, 0x2E)).arg(u32(raw, 0x48))
+			.arg(numbers({ u16(raw, 0x0C), u16(raw, 0x0E), u16(raw, 0x10), u16(raw, 0x12) }))
+			.arg(numbers({ u8(raw, 0x24), u8(raw, 0x25), u8(raw, 0x26), u8(raw, 0x27) }))
+			.arg(r8(core, BDISABLE + b * 0x1C + 0x16) & 3);
+	}
+	const quint32 spikes0 = r8(core, BTIMER + 10), spikes1 = r8(core, BTIMER + 12 + 10), weather = r16(core, BWEATHER);
+	if (weather > 0xFF || spikes0 > 3 || spikes1 > 3) {
+		return none;
+	}
+	// Which of the player's moves the trainer AI has seen so far (it only reacts to those): battleHistory->usedMoves[0]
+	quint32 seen[4] = { 0, 0, 0, 0 };
+	const quint32 resources = r32(core, BRES);
+	if (inRam(resources)) {
+		const quint32 history = r32(core, resources + 0x18);
+		if (inRam(history)) {
+			for (int i = 0; i < 4; ++i) {
+				const quint32 move = r16(core, history + i * 2);
+				if (move <= 354) {
+					seen[i] = move;
+				}
+			}
+		}
+	}
+	return QStringLiteral("{\"f\":%1,\"w\":%2,\"ss\":%3,\"sp\":%4,\"seen\":%5,\"b\":%6}")
+		.arg(r32(core, BTF)).arg(weather).arg(numbers({ r16(core, BSIDE), r16(core, BSIDE + 2) })).arg(numbers({ spikes0, spikes1 }))
+		.arg(numbers({ seen[0], seen[1], seen[2], seen[3] })).arg(list(battlers));
+}
+
+void TrackerController::captureFoe(mCore* core, bool trainer) {
+	QStringList mons;
+	for (int i = 0; i < (trainer ? 6 : 1); ++i) {
+		Mon mon;
+		if (decode(core, ENEMY + i * 100, &mon)) {
+			mons << mon.json;
+		}
+	}
+	if (!mons.isEmpty()) {
+		++m_foeSeq;
+		m_foe = QStringLiteral("{\"k\":\"%1\",\"seq\":%2,\"mons\":%3}").arg(trainer ? "t" : "w").arg(m_foeSeq).arg(list(mons));
+	}
+}
+
+void TrackerController::snapshot(mCore* core) {
+	const quint32 sb1 = r32(core, SB1P);
+	if (!inRam(sb1)) {
+		return;
+	}
+	const int count = r8(core, PCOUNT);
+	if (count > 6) {
+		return;
+	}
+	QStringList party, owned;
+	for (int i = 0; i < count; ++i) {
+		Mon mon;
+		if (decode(core, PARTY + i * 100, &mon)) {
+			party << mon.json;
+		}
+		const quint32 pers = r32(core, PARTY + i * 100);
+		if (pers) {
+			owned << QString::number(pers);
+		}
+	}
+	const quint32 storage = r32(core, STORP);
+	if (inRam(storage)) {
+		for (int i = 0; i < 420; ++i) {
+			const quint32 pers = r32(core, storage + 4 + i * 80);
+			if (pers) {
+				owned << QString::number(pers);
+			}
+		}
+	}
+	int badges = 0, mask = 0;
+	for (int i = 0; i < 8; ++i) {
+		const quint32 id = BADGE1 + i;
+		if ((r8(core, sb1 + FLAGS_OFF + (id >> 3)) >> (id & 7)) & 1) {
+			++badges;
+			mask |= 1 << i;
+		}
+	}
+	const QString json = QStringLiteral("{\"g\":%1,\"n\":%2,\"badges\":%3,\"bm\":%4,\"party\":%5,\"owned\":%6,\"encounter\":%7,\"foe\":%8,\"bt\":%9}")
+		.arg(r8(core, sb1 + 4)).arg(r8(core, sb1 + 5)).arg(badges).arg(mask).arg(list(party)).arg(list(owned))
+		.arg(m_hasEncounter ? m_encounter : QStringLiteral("null")).arg(m_foe).arg(readBattle(core));
+	if (json != m_last) {
+		m_last = json;
+		m_pending = json;
+	}
+}
+
+// True once the player is past the naming screen and the game clock is running
+bool TrackerController::nameChosen(mCore* core) const {
+	if (m_frames - m_lastTick > 120) {
+		return false;
+	}
+	const quint32 sb2 = r32(core, SB2P);
+	if (!inRam(sb2)) {
+		return false;
+	}
+	const quint32 first = r8(core, sb2);
+	return first != 0 && first != 0xFF;
+}
+
+QString TrackerController::playerName(mCore* core) const {
+	const quint32 sb2 = r32(core, SB2P);
+	if (!inRam(sb2)) {
+		return QString();
+	}
+	const QByteArray raw = range(core, sb2, 8);
+	if (u8(raw, 0) == 0 || u8(raw, 0) == 0xFF) {
+		return QString();
+	}
+	QString name;
+	bool any = false;
+	for (int i = 0; i < 8; ++i) {
+		const quint32 c = u8(raw, i);
+		if (c == 0xFF) {
+			break;
+		}
+		const QString letter = gameText(raw, i, i + 1, false);
+		any = any || !letter.isEmpty();
+		name += letter.isEmpty() ? QStringLiteral("_") : letter;
+	}
+	return any ? name : QString();
+}
+
+void TrackerController::push(mCore* core) {
+#ifdef ENABLE_SCRIPTING
+	if (!nameChosen(core)) {
+		if (!m_saidWaiting) {
+			m_saidWaiting = true;
+			setStatus(tr("waiting for the game to start"), false);
+		}
+		return;
+	}
+	const QString name = playerName(core);
+	if (name.isEmpty()) {
+		return;
+	}
+	if (m_linkName != name) {
+		m_linkName = name;
+		m_link->open(m_linkBase + "/api/k/" + m_key + "/ws/" + name);
+	}
+	if (m_link->state() != 2) {
+		return; // still connecting; the link retries by itself
+	}
+	QString json = QStringLiteral("{\"cid\":\"%1\",\"v\":%2,").arg(seat()).arg(TRACKER_VERSION) + m_pending.mid(1);
+	const bool withBox = m_boxDirty && !m_box.isEmpty();
+	if (withBox) {
+		json.chop(1);
+		json += ",\"box\":" + m_box + "}";
+	}
+	m_link->send(json.toUtf8());
+	m_lastPush = m_frames;
+	m_lastPushTime = QDateTime::currentSecsSinceEpoch();
+	m_pending.clear();
+	if (withBox) {
+		m_boxDirty = false;
+	}
+	if (!m_saidConnected) {
+		m_saidConnected = true;
+		setStatus(tr("connected as %1").arg(name));
+	}
+#else
+	Q_UNUSED(core);
+#endif
+}
+
+void TrackerController::drainLink() {
+#ifdef ENABLE_SCRIPTING
+	QByteArray message;
+	while (m_link && m_link->recv(&message)) {
+		if (message.contains("\"error\":\"room full\"") && !m_saidFull) {
+			m_saidFull = true;
+			setStatus(tr("this room is full (4 players max); nothing is being sent"));
+		}
+	}
+#endif
+}
+
+void TrackerController::tick(mCore* core) {
+	const quint32 sb2 = r32(core, SB2P);
+	if (inRam(sb2)) {
+		// The game's frame counter only moves while the game itself is running
+		const int vblank = r8(core, sb2 + 0x12);
+		if (m_lastVb >= 0 && vblank != m_lastVb) {
+			m_lastTick = m_frames;
+		}
+		m_lastVb = vblank;
+	}
+	// Wild-encounter detection. The game builds the wild Pokémon BEFORE it resets the battle-type flags, so judge the
+	// battle type a moment after the enemy slot changes, when the flags describe the battle that is starting.
+	const quint32 enemy = r32(core, ENEMY);
+	if (enemy != m_lastEnemy) {
+		m_lastEnemy = enemy;
+		m_candidate = enemy;
+		m_candidateAt = m_frames + 45;
+	}
+	if (m_candidateAt >= 0 && m_frames >= m_candidateAt) {
+		const quint32 want = m_candidate;
+		m_candidateAt = -1;
+		const quint32 type = r32(core, BTF);
+		const quint32 sb1 = r32(core, SB1P);
+		if (want && r32(core, ENEMY) == want && !(type & 0x10) && inRam(sb1)) {
+			if (type & 0x08) {
+				captureFoe(core, true);
+				snapshot(core);
+			} else {
+				Mon mon;
+				if (decode(core, ENEMY, &mon)) {
+					++m_encounterSeq;
+					m_hasEncounter = true;
+					m_encounter = QStringLiteral("{\"seq\":%1,\"pers\":%2,\"sid\":%3,\"level\":%4,\"g\":%5,\"n\":%6}")
+						.arg(m_encounterSeq).arg(mon.pers).arg(mon.species).arg(mon.level).arg(r8(core, sb1 + 4)).arg(r8(core, sb1 + 5));
+					captureFoe(core, false);
+					snapshot(core);
+				}
+			}
+		}
+	}
+	if (m_frames % 15 == 0) {
+		snapshot(core);
+	}
+	if (m_frames % 180 == 90) {
+		readBox(core);
+		if (m_boxDirty && m_pending.isEmpty() && !m_last.isEmpty()) {
+			m_pending = m_last;
+		}
+	}
+	const qint64 now = QDateTime::currentSecsSinceEpoch();
+	// A heartbeat, so the room can tell a quiet player from one who has gone
+	if (m_pending.isEmpty() && !m_last.isEmpty() && m_frames - m_lastPush >= 300 && now - m_lastPushTime >= 5) {
+		m_pending = m_last;
+	}
+	if (!m_pending.isEmpty() && m_frames - m_lastPush >= 15) {
+		push(core);
+	}
+	if (m_frames % 60 == 0 && now - m_lastSaveTime >= AUTOSAVE_SECONDS) {
+		m_lastSaveTime = now;
+		m_saveDue = nameChosen(core);
+	}
+}
+
+void TrackerController::onFrame() {
+	if (!m_running || !m_controller) {
+		return;
+	}
+	++m_frames;
+	if (m_frames % STEP) {
+		return;
+	}
+	drainLink();
+	{
+		CoreController::Interrupter interrupter(m_controller);
+		tick(m_controller->thread()->core);
+	}
+	if (m_saveDue) {
+		// A rolling save state every minute, outside the pause above
+		m_saveDue = false;
+		m_controller->saveState(SAVE_SLOTS[m_slot]);
+		m_slot = (m_slot + 1) % 3;
+	}
+}
+
+void TrackerController::onReset() {
+	if (!m_running || !m_controller) {
+		return;
+	}
+	m_lastVb = -1;
+	m_lastTick = -1000000000;
+	m_pending.clear();
+	m_last.clear();
+	m_hasEncounter = false;
+	m_candidateAt = -1;
+	m_foe = QStringLiteral("null");
+	m_lastBox.clear();
+	m_box.clear();
+	m_boxDirty = false;
+	CoreController::Interrupter interrupter(m_controller);
+	m_lastEnemy = r32(m_controller->thread()->core, ENEMY);
+}
+
+void TrackerController::stop() {
+	if (m_controller) {
+		disconnect(m_controller.get(), nullptr, this, nullptr);
+	}
+	m_controller.reset();
+	m_running = false;
+	m_linkName.clear();
+#ifdef ENABLE_SCRIPTING
+	if (m_link) {
+		m_link->close();
+	}
+#endif
+}
+
+void TrackerController::gameStarted(std::shared_ptr<CoreController> controller) {
+	stop();
+	if (!hasRoom() || !controller) {
 		return;
 	}
 	mCore* core = controller->thread()->core;
@@ -412,56 +949,86 @@ void TrackerController::gameStarted(std::shared_ptr<CoreController> controller, 
 		setStatus(tr("this game is not Pokémon Emerald, so Runboard is off"), false);
 		return;
 	}
-	fetchScript();
+	m_controller = controller;
+	connect(controller.get(), &CoreController::stopping, this, &TrackerController::stop);
+	// Use what the room gave us last time straight away, then check with the server
+	const QString key = m_config->getQtOption("key", TRACKER_GROUP).toString();
+	const QString link = m_config->getQtOption("link", TRACKER_GROUP).toString();
+	if (m_config->getQtOption("keyRoom", TRACKER_GROUP).toString() == room() && !key.isEmpty() && !link.isEmpty()) {
+		begin(key, link);
+	}
+	fetchRoom();
 }
 
-void TrackerController::fetchScript() {
+void TrackerController::fetchRoom() {
+	if (m_fetching) {
+		return;
+	}
 	m_fetching = true;
-	QNetworkRequest request(QUrl(server() + "/r/" + room() + "/script.lua?seat=" + seat()));
+	const QString asked = room();
+	QNetworkRequest request(QUrl(server() + "/r/" + asked + "/link.json"));
 	request.setTransferTimeout(8000);
 	QNetworkReply* reply = m_net.get(request);
-	connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+	connect(reply, &QNetworkReply::finished, this, [this, reply, asked]() {
 		reply->deleteLater();
 		m_fetching = false;
-		const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-		QByteArray source = reply->readAll();
-		if (reply->error() == QNetworkReply::NoError && http == 200 && source.startsWith("-- Kaizo tracker")) {
-			QSaveFile cache(cachePath());
-			if (cache.open(QIODevice::WriteOnly)) {
-				cache.write(source);
-				cache.commit();
-			}
-			loadScript(source, false);
+		if (asked != room()) {
 			return;
 		}
+		const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 		if (http == 404) {
+			stop();
 			setStatus(tr("this room no longer exists"));
 			return;
 		}
-		// Offline or the server is down: use the copy from last time. It keeps trying to connect by itself.
-		QFile cache(cachePath());
-		if (cache.open(QIODevice::ReadOnly)) {
-			loadScript(cache.readAll(), true);
-		} else {
-			setStatus(tr("could not reach the server; will try again when the game restarts"));
+		const QJsonObject info = QJsonDocument::fromJson(reply->readAll()).object();
+		const QString key = info.value("key").toString();
+		const QUrl link(info.value("link").toString());
+		const bool local = link.host() == QLatin1String("localhost") || link.host() == QLatin1String("127.0.0.1");
+		// The link must be encrypted unless it stays on this computer
+		const bool safe = link.scheme() == QLatin1String("wss") || (link.scheme() == QLatin1String("ws") && local);
+		if (reply->error() != QNetworkReply::NoError || http != 200 || !QRegularExpression("^[0-9a-f]{16}$").match(key).hasMatch() || !safe) {
+			if (!m_running) {
+				setStatus(tr("could not reach the server; will try again when the game restarts"));
+			}
+			return;
+		}
+		m_config->setQtOption("key", key, TRACKER_GROUP);
+		m_config->setQtOption("link", link.toString(), TRACKER_GROUP);
+		m_config->setQtOption("keyRoom", asked, TRACKER_GROUP);
+		if (!m_running || key != m_key || link.toString() != m_linkBase) {
+			begin(key, link.toString());
 		}
 	});
 }
 
-void TrackerController::loadScript(const QByteArray& source, bool cached) {
+void TrackerController::begin(const QString& key, const QString& link) {
 #ifdef ENABLE_SCRIPTING
-	if (!m_scripting || m_loaded) {
+	if (!m_controller) {
 		return;
 	}
-	VFileDevice vf(source);
-	if (m_scripting->load(vf, QStringLiteral("kaizo-tracker"))) {
-		m_loaded = true;
-		setStatus(cached ? tr("offline copy, connecting…") : tr("in the room, connecting…"));
-	} else {
-		setStatus(tr("Runboard failed to start"));
+	if (!m_link) {
+		m_link = new TrackerLink(this);
 	}
+	m_link->close();
+	m_key = key;
+	m_linkBase = link;
+	m_linkName.clear();
+	m_frames = 0;
+	m_lastPush = -1000000000;
+	m_lastPushTime = 0;
+	m_lastSaveTime = QDateTime::currentSecsSinceEpoch();
+	m_saidWaiting = m_saidConnected = m_saidFull = m_saidMismatch = false;
+	m_foeSeq = 0;
+	m_encounterSeq = 0;
+	m_running = true;
+	onReset();
+	connect(m_controller.get(), &CoreController::frameAvailable, this, &TrackerController::onFrame, Qt::UniqueConnection);
+	connect(m_controller.get(), &CoreController::didReset, this, &TrackerController::onReset, Qt::UniqueConnection);
+	setStatus(tr("in the room, connecting…"));
 #else
-	Q_UNUSED(source);
-	Q_UNUSED(cached);
+	Q_UNUSED(key);
+	Q_UNUSED(link);
+	setStatus(tr("this build cannot connect to Runboard"));
 #endif
 }
