@@ -12,11 +12,18 @@
 #include "scripting/ScriptingController.h"
 #endif
 
+#include <functional>
+
+#include <QApplication>
+#include <QClipboard>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QFontDatabase>
+#include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QNetworkReply>
@@ -30,6 +37,163 @@
 
 using namespace QGBA;
 
+namespace {
+// The room code as five single-digit cells, like the code boxes on the Runboard site.
+// Digits only, shown as dots unless the player asks to see them (the window may be on a stream).
+class CodeCells : public QObject {
+public:
+	static const int LENGTH = 5;
+
+	CodeCells(QWidget* parent, QHBoxLayout* row)
+		: QObject(parent)
+	{
+		QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+		font.setPixelSize(30);
+		for (int i = 0; i < LENGTH; ++i) {
+			QLineEdit* cell = new QLineEdit(parent);
+			cell->setMaxLength(1);
+			cell->setAlignment(Qt::AlignCenter);
+			cell->setFixedSize(46, 60);
+			cell->setFont(font);
+			cell->setEchoMode(QLineEdit::Password);
+			cell->setInputMethodHints(Qt::ImhDigitsOnly);
+			cell->setContextMenuPolicy(Qt::NoContextMenu);
+			cell->setAttribute(Qt::WA_MacShowFocusRect, false);
+			cell->setAccessibleName(QObject::tr("Room code digit %1").arg(i + 1));
+			cell->setStyleSheet(QStringLiteral(
+				"QLineEdit { color: #ffb224; border: 1px solid #25404c; border-radius: 3px; padding: 0;"
+				" background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #11232d, stop:0.48 #11232d, stop:0.49 #07131a, stop:0.52 #07131a, stop:0.53 #11232d, stop:1 #11232d);"
+				" selection-background-color: #25404c; selection-color: #ffb224; }"
+				"QLineEdit:focus { border: 2px solid #ffb224; }"
+				"QLineEdit:disabled { color: #8ea4ad; }"));
+			cell->installEventFilter(this);
+			row->addWidget(cell);
+			m_cells.append(cell);
+		}
+	}
+
+	QString code() const {
+		QString code;
+		for (QLineEdit* cell : m_cells) {
+			code += cell->text();
+		}
+		return code;
+	}
+
+	// Takes a code or an invite link; anything that is not a digit is dropped
+	void fill(const QString& text) {
+		QString digits;
+		QRegularExpressionMatch link = QRegularExpression("/r/([0-9]+)").match(text);
+		for (QChar c : link.hasMatch() ? link.captured(1) : text) {
+			if (c >= QLatin1Char('0') && c <= QLatin1Char('9') && digits.size() < LENGTH) {
+				digits += c;
+			}
+		}
+		for (int i = 0; i < LENGTH; ++i) {
+			m_cells[i]->setText(i < digits.size() ? QString(digits[i]) : QString());
+		}
+		m_cells[qMin(digits.size(), LENGTH - 1)]->setFocus();
+		if (digits.size() == LENGTH && complete) {
+			complete();
+		}
+	}
+
+	void setShown(bool shown) {
+		for (QLineEdit* cell : m_cells) {
+			cell->setEchoMode(shown ? QLineEdit::Normal : QLineEdit::Password);
+		}
+	}
+
+	void setEnabled(bool enabled) {
+		for (QLineEdit* cell : m_cells) {
+			cell->setEnabled(enabled);
+		}
+	}
+
+	void focusFirstEmpty() {
+		for (QLineEdit* cell : m_cells) {
+			if (cell->text().isEmpty()) {
+				cell->setFocus();
+				return;
+			}
+		}
+		m_cells.last()->setFocus();
+	}
+
+	std::function<void()> complete;
+	std::function<void()> edited;
+
+protected:
+	bool eventFilter(QObject* watched, QEvent* event) override {
+		if (event->type() != QEvent::KeyPress) {
+			return QObject::eventFilter(watched, event);
+		}
+		const int i = m_cells.indexOf(static_cast<QLineEdit*>(watched));
+		QKeyEvent* key = static_cast<QKeyEvent*>(event);
+		if (i < 0) {
+			return false;
+		}
+		if (key->matches(QKeySequence::Paste)) {
+			fill(QApplication::clipboard()->text());
+			return true;
+		}
+		if (key->matches(QKeySequence::Copy) || key->matches(QKeySequence::Cut)) {
+			return true;
+		}
+		switch (key->key()) {
+		case Qt::Key_Backspace:
+			if (m_cells[i]->text().isEmpty() && i > 0) {
+				m_cells[i - 1]->clear();
+				m_cells[i - 1]->setFocus();
+			} else {
+				m_cells[i]->clear();
+			}
+			if (edited) {
+				edited();
+			}
+			return true;
+		case Qt::Key_Delete:
+			m_cells[i]->clear();
+			return true;
+		case Qt::Key_Left:
+			if (i > 0) {
+				m_cells[i - 1]->setFocus();
+			}
+			return true;
+		case Qt::Key_Right:
+			if (i < LENGTH - 1) {
+				m_cells[i + 1]->setFocus();
+			}
+			return true;
+		case Qt::Key_Return:
+		case Qt::Key_Enter:
+		case Qt::Key_Escape:
+		case Qt::Key_Tab:
+		case Qt::Key_Backtab:
+			return false;
+		}
+		const QString text = key->text();
+		if (text.size() == 1 && text[0] >= QLatin1Char('0') && text[0] <= QLatin1Char('9')) {
+			m_cells[i]->setText(text);
+			if (edited) {
+				edited();
+			}
+			if (i < LENGTH - 1) {
+				m_cells[i + 1]->setFocus();
+			} else if (code().size() == LENGTH && complete) {
+				complete();
+			}
+			return true;
+		}
+		// Letters and symbols are not part of a room code
+		return !text.isEmpty() && !(key->modifiers() & (Qt::ControlModifier | Qt::MetaModifier | Qt::AltModifier));
+	}
+
+private:
+	QList<QLineEdit*> m_cells;
+};
+}
+
 static const char* const TRACKER_GROUP = "tracker";
 static const char* const DEFAULT_SERVER = "https://runboard.tgc-server.com";
 
@@ -38,7 +202,7 @@ TrackerController::TrackerController(ConfigController* config, QWidget* window)
 	, m_config(config)
 	, m_window(window)
 {
-	m_status = hasRoom() ? tr("Room %1: start a game to connect").arg(room()) : tr("Not in a room");
+	m_status = hasRoom() ? tr("In a room: start a game to connect") : tr("Not in a room");
 }
 
 QString TrackerController::room() const {
@@ -97,13 +261,30 @@ void TrackerController::joinDialog() {
 	dialog->setWindowTitle(tr("Join a Runboard room"));
 	QVBoxLayout* layout = new QVBoxLayout(dialog);
 	const QString site = server();
-	QLabel* intro = new QLabel(tr("Enter your room code, or paste the invite link.<br>Your run then shows up on the room's dashboard while you play.<br><br>"
+	QLabel* intro = new QLabel(tr("Enter your five-digit room code, or paste the invite link.<br>Your run then shows up on the room's dashboard while you play.<br><br>"
 		"No room yet? Create one at <a href=\"%1\">%1</a>").arg(site.toHtmlEscaped()), dialog);
 	intro->setTextFormat(Qt::RichText);
 	intro->setOpenExternalLinks(true);
-	QLineEdit* edit = new QLineEdit(dialog);
-	edit->setPlaceholderText(tr("Room code"));
-	edit->setText(room());
+	QLabel* codeLabel = new QLabel(tr("ROOM CODE"), dialog);
+	QFont labelFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+	labelFont.setPixelSize(10);
+	labelFont.setLetterSpacing(QFont::PercentageSpacing, 112);
+	codeLabel->setFont(labelFont);
+	QHBoxLayout* row = new QHBoxLayout;
+	row->setSpacing(8);
+	CodeCells* cells = new CodeCells(dialog, row);
+	// Hidden unless asked for: this window may be on a stream or in a recording
+	QPushButton* show = new QPushButton(tr("Show"), dialog);
+	show->setCheckable(true);
+	show->setAutoDefault(false);
+	show->setFocusPolicy(Qt::TabFocus);
+	row->addSpacing(6);
+	row->addWidget(show);
+	row->addStretch(1);
+	connect(show, &QPushButton::toggled, dialog, [cells, show](bool on) {
+		cells->setShown(on);
+		show->setText(on ? tr("Hide") : tr("Show"));
+	});
 	QLabel* note = new QLabel(dialog);
 	note->setWordWrap(true);
 	note->setTextFormat(Qt::RichText);
@@ -112,7 +293,9 @@ void TrackerController::joinDialog() {
 	QPushButton* join = buttons->addButton(tr("Join"), QDialogButtonBox::AcceptRole);
 	QPushButton* later = buttons->addButton(hasRoom() ? tr("Cancel") : tr("Play without Runboard"), QDialogButtonBox::RejectRole);
 	layout->addWidget(intro);
-	layout->addWidget(edit);
+	layout->addSpacing(6);
+	layout->addWidget(codeLabel);
+	layout->addLayout(row);
 	layout->addWidget(note);
 	layout->addWidget(buttons);
 
@@ -122,19 +305,18 @@ void TrackerController::joinDialog() {
 		}
 		dialog->reject();
 	});
-	connect(join, &QPushButton::clicked, dialog, [this, dialog, edit, note, join, later]() {
+	connect(join, &QPushButton::clicked, dialog, [this, dialog, cells, note, join, later]() {
 		if (join->property("done").toBool()) {
 			dialog->accept();
 			return;
 		}
-		QString code = edit->text().trimmed();
-		QRegularExpressionMatch link = QRegularExpression("/r/([A-Za-z0-9]+)").match(code);
-		if (link.hasMatch()) {
-			code = link.captured(1);
+		const QString code = cells->code();
+		if (code.size() != CodeCells::LENGTH) {
+			note->setText(tr("Enter all five digits of the room code."));
+			cells->focusFirstEmpty();
+			return;
 		}
-		code = code.toLower();
-		if (!QRegularExpression("^[a-z0-9]{3,32}$").match(code).hasMatch()) {
-			note->setText(tr("That does not look like a room code."));
+		if (!join->isEnabled()) {
 			return;
 		}
 		join->setEnabled(false);
@@ -142,7 +324,7 @@ void TrackerController::joinDialog() {
 		QNetworkRequest request(QUrl(server() + "/api/r/" + code + "/players"));
 		request.setTransferTimeout(8000);
 		QNetworkReply* reply = m_net.get(request);
-		connect(reply, &QNetworkReply::finished, dialog, [this, dialog, reply, note, join, later, edit, code]() {
+		connect(reply, &QNetworkReply::finished, dialog, [this, reply, note, join, later, cells, code]() {
 			reply->deleteLater();
 			join->setEnabled(true);
 			const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -150,15 +332,15 @@ void TrackerController::joinDialog() {
 				const bool changed = code != room();
 				m_config->setQtOption("room", code, TRACKER_GROUP);
 				m_config->setQtOption("declined", false, TRACKER_GROUP);
-				setStatus(tr("joined room %1").arg(code));
+				setStatus(tr("joined the room"));
 				if (changed) {
 					m_loaded = false;
 					emit needsReload();
 				}
-				// Show where the room's dashboard is before closing
+				// Link to the room's dashboard before closing; the link's text leaves the code out
 				const QString page = server() + "/r/" + code;
-				note->setText(tr("Joined room %1. Your dashboard:<br><a href=\"%2\">%2</a>").arg(code, page.toHtmlEscaped()));
-				edit->setEnabled(false);
+				note->setText(tr("Joined. <a href=\"%1\">Open your room's dashboard</a>").arg(page.toHtmlEscaped()));
+				cells->setEnabled(false);
 				later->hide();
 				join->setText(tr("Done"));
 				join->setProperty("done", true);
@@ -171,8 +353,23 @@ void TrackerController::joinDialog() {
 			}
 		});
 	});
-	connect(edit, &QLineEdit::returnPressed, join, &QPushButton::click);
+	cells->complete = [join]() {
+		join->click();
+	};
+	cells->edited = [note]() {
+		note->clear();
+	};
+	join->setDefault(true);
 	dialog->show();
+	// Filled in for the room this computer is already in; no check is started for it
+	const QString current = room();
+	if (current.size() == CodeCells::LENGTH) {
+		std::function<void()> complete;
+		complete.swap(cells->complete);
+		cells->fill(current);
+		complete.swap(cells->complete);
+	}
+	cells->focusFirstEmpty();
 }
 
 void TrackerController::leave() {
@@ -237,7 +434,7 @@ void TrackerController::fetchScript() {
 			return;
 		}
 		if (http == 404) {
-			setStatus(tr("room %1 no longer exists").arg(room()));
+			setStatus(tr("this room no longer exists"));
 			return;
 		}
 		// Offline or the server is down: use the copy from last time. It keeps trying to connect by itself.
@@ -258,7 +455,7 @@ void TrackerController::loadScript(const QByteArray& source, bool cached) {
 	VFileDevice vf(source);
 	if (m_scripting->load(vf, QStringLiteral("kaizo-tracker"))) {
 		m_loaded = true;
-		setStatus(cached ? tr("room %1 (offline copy), connecting…").arg(room()) : tr("room %1, connecting…").arg(room()));
+		setStatus(cached ? tr("offline copy, connecting…") : tr("in the room, connecting…"));
 	} else {
 		setStatus(tr("Runboard failed to start"));
 	}
