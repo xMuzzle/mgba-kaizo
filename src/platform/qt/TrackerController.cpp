@@ -261,7 +261,7 @@ void TrackerController::joinDialog() {
 	dialog->setWindowTitle(tr("Join a Runboard room"));
 	QVBoxLayout* layout = new QVBoxLayout(dialog);
 	const QString site = server();
-	QLabel* intro = new QLabel(tr("Enter your five-digit room code.<br>Your run then shows up on the room's dashboard while you play.<br><br>"
+	QLabel* intro = new QLabel(tr("Enter your five-digit room code.<br>"
 		"No room yet? <a href=\"%1\">Create one on Runboard</a>").arg((site + "/create").toHtmlEscaped()), dialog);
 	intro->setTextFormat(Qt::RichText);
 	intro->setOpenExternalLinks(true);
