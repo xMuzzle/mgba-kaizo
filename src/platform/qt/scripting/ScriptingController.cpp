@@ -9,6 +9,9 @@
 #include "CoreController.h"
 #include "scripting/ScriptingTextBuffer.h"
 #include "scripting/ScriptingTextBufferModel.h"
+#include "scripting/TrackerLink.h"
+
+#include <mgba/script/link.h>
 
 using namespace QGBA;
 
@@ -36,6 +39,8 @@ ScriptingController::ScriptingController(QObject* parent)
 	};
 
 	m_bufferModel = new ScriptingTextBufferModel(this);
+	m_link = new TrackerLink(this);
+	QObject::connect(m_link, &TrackerLink::statusChanged, this, &ScriptingController::log);
 	QObject::connect(m_bufferModel, &ScriptingTextBufferModel::textBufferCreated, this, &ScriptingController::textBufferCreated);
 
 	init();
@@ -105,6 +110,7 @@ void ScriptingController::clearController() {
 
 void ScriptingController::reset() {
 	CoreController::Interrupter interrupter(m_controller);
+	m_link->close(); // the next script opens its own link
 	m_bufferModel->reset();
 	mScriptContextDetachCore(&m_scriptContext);
 	mScriptContextDeinit(&m_scriptContext);
@@ -125,6 +131,7 @@ void ScriptingController::init() {
 	mScriptContextInit(&m_scriptContext);
 	mScriptContextAttachStdlib(&m_scriptContext);
 	mScriptContextAttachSocket(&m_scriptContext);
+	mScriptContextAttachLink(&m_scriptContext, m_link->handle());
 	mScriptContextRegisterEngines(&m_scriptContext);
 
 	mScriptContextAttachLogger(&m_scriptContext, &m_logger);

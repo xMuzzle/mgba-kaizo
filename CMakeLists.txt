@@ -989,9 +989,8 @@ if(BUILD_OPENEMU)
 	install(TARGETS ${BINARY_NAME}-openemu LIBRARY DESTINATION ${OE_LIBDIR} COMPONENT ${BINARY_NAME}.oecoreplugin NAMELINK_SKIP)
 endif()
 
-if(BUILD_QT AND (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
-	set(BUILD_UPDATER ON)
-endif()
+# Kaizo Tracker fork: mGBA's own updater is off. It would replace this build with an official one.
+set(BUILD_UPDATER OFF)
 
 if(BUILD_UPDATER)
 	add_executable(updater-stub WIN32 ${CORE_VFS_SRC} ${VFS_SRC} ${OS_SRC} ${UTIL_BASE_SRC} ${THIRD_PARTY_SRC}

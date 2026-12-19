@@ -139,6 +139,7 @@ set(SOURCE_FILES
 	TilePainter.cpp
 	TileView.cpp
 	utils.cpp
+	TrackerController.cpp
 	Window.cpp
 	VFileDevice.cpp
 	VideoProxy.cpp
@@ -252,6 +253,7 @@ endif()
 if(ENABLE_SCRIPTING)
 	list(APPEND SOURCE_FILES
 		scripting/ScriptingController.cpp
+		scripting/TrackerLink.cpp
 		scripting/ScriptingTextBuffer.cpp
 		scripting/ScriptingTextBufferModel.cpp
 		scripting/ScriptingView.cpp)

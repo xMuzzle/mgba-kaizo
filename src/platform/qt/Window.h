@@ -29,6 +29,8 @@
 
 namespace QGBA {
 
+class TrackerController;
+
 class AudioProcessor;
 class ConfigController;
 class CoreController;
@@ -118,6 +120,8 @@ public slots:
 
 #ifdef ENABLE_SCRIPTING
 	void scriptingOpen();
+	void trackerStart();
+	void trackerReload();
 #endif
 
 protected:
@@ -263,6 +267,7 @@ private:
 
 #ifdef ENABLE_SCRIPTING
 	std::unique_ptr<ScriptingController> m_scripting;
+	TrackerController* m_tracker = nullptr;
 #endif
 };
 

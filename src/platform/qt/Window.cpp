@@ -56,6 +56,7 @@
 #include "SaveConverter.h"
 #ifdef ENABLE_SCRIPTING
 #include "scripting/ScriptingView.h"
+#include "TrackerController.h"
 #endif
 #include "SensorView.h"
 #include "ShaderSelector.h"
@@ -99,6 +100,20 @@ Window::Window(CoreManager* manager, ConfigController* config, int playerId, QWi
 	setAcceptDrops(true);
 	setAttribute(Qt::WA_DeleteOnClose);
 	updateTitle();
+
+#ifdef ENABLE_SCRIPTING
+	if (playerId == 0) {
+		// Kaizo Tracker fork: the built-in tracker belongs to the first window
+		m_tracker = new TrackerController(m_config, this);
+		connect(m_tracker, &TrackerController::message, this, [this](const QString& message) {
+			if (m_display) {
+				m_display->showMessage(message);
+			}
+		});
+		connect(m_tracker, &TrackerController::needsReload, this, &Window::trackerReload);
+		QTimer::singleShot(600, m_tracker, &TrackerController::promptIfUnset);
+	}
+#endif
 
 	m_logo.setDevicePixelRatio(m_screenWidget->devicePixelRatio());
 	m_logo = m_logo; // Free memory left over in old pixmap
@@ -664,6 +679,28 @@ void Window::consoleOpen() {
 #endif
 
 #ifdef ENABLE_SCRIPTING
+void Window::trackerStart() {
+	// Kaizo Tracker fork: run the tracker for the joined room, no script for the player to load
+	if (!m_tracker || !m_tracker->hasRoom() || !m_controller) {
+		return;
+	}
+	if (!m_scripting) {
+		m_scripting = std::make_unique<ScriptingController>();
+		m_scripting->setController(m_controller);
+	}
+	connect(m_scripting.get(), &ScriptingController::log, m_tracker, &TrackerController::scriptLog, Qt::UniqueConnection);
+	connect(m_scripting.get(), &ScriptingController::warn, m_tracker, &TrackerController::scriptLog, Qt::UniqueConnection);
+	m_tracker->gameStarted(m_controller, m_scripting.get());
+}
+
+void Window::trackerReload() {
+	// The room changed: drop the running tracker and start the new room's
+	if (m_scripting) {
+		m_scripting->reset();
+	}
+	trackerStart();
+}
+
 void Window::scriptingOpen() {
 	if (!m_scripting) {
 		m_scripting = std::make_unique<ScriptingController>();
@@ -893,6 +930,9 @@ void Window::toggleFullScreen() {
 }
 
 void Window::gameStarted() {
+#ifdef ENABLE_SCRIPTING
+	trackerStart();
+#endif
 	for (Action* action : m_gameActions) {
 		action->setEnabled(true);
 	}
@@ -1672,6 +1712,13 @@ void Window::setupMenu(QMenuBar* menubar) {
 	addGameAction(tr("&Cheats..."), "cheatsWindow", openControllerTView<CheatsView>(), "tools");
 #ifdef ENABLE_SCRIPTING
 	m_actions.addAction(tr("Scripting..."), "scripting", this, &Window::scriptingOpen, "tools");
+	if (m_tracker) {
+		// Kaizo Tracker fork
+		m_actions.addMenu(tr("Trac&ker"), "tracker");
+		m_actions.addAction(tr("Join or change room..."), "trackerJoin", m_tracker, &TrackerController::joinDialog, "tracker");
+		m_actions.addAction(tr("Open the room dashboard"), "trackerDashboard", m_tracker, &TrackerController::openDashboard, "tracker");
+		m_actions.addAction(tr("Leave the room"), "trackerLeave", m_tracker, &TrackerController::leave, "tracker");
+	}
 #endif
 
 	m_actions.addSeparator("tools");
@@ -2150,8 +2197,21 @@ void Window::setController(CoreController* controller, const QString& fname) {
 	}
 
 #ifdef ENABLE_SCRIPTING
+	QVariant startScript = m_config->takeArgvOption(QString("script"));
+	if (startScript.canConvert(QMetaType::QString) && !m_scripting) {
+		m_scripting = std::make_unique<ScriptingController>();
+	}
 	if (m_scripting) {
 		m_scripting->setController(m_controller);
+	}
+	if (startScript.canConvert(QMetaType::QString)) {
+		// Kaizo Tracker fork: load the script once the game is running
+		QString path = startScript.toString();
+		connect(m_controller.get(), &CoreController::started, this, [this, path]() {
+			if (m_scripting && !m_scripting->loadFile(path)) {
+				LOG(QT, WARN) << tr("Could not load script %1").arg(path);
+			}
+		});
 	}
 #endif
 

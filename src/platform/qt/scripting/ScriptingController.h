@@ -22,6 +22,7 @@ namespace QGBA {
 class CoreController;
 class ScriptingTextBuffer;
 class ScriptingTextBufferModel;
+class TrackerLink;
 
 class ScriptingController : public QObject {
 Q_OBJECT
@@ -63,6 +64,7 @@ private:
 	mScriptEngineContext* m_activeEngine = nullptr;
 	QHash<QString, mScriptEngineContext*> m_engines;
 	ScriptingTextBufferModel* m_bufferModel;
+	TrackerLink* m_link;
 
 	std::shared_ptr<CoreController> m_controller;
 };
