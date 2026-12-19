@@ -338,7 +338,7 @@ void TrackerController::joinDialog() {
 					emit needsReload();
 				}
 				// Link to the room's dashboard before closing; the link's text leaves the code out
-				const QString page = server() + "/r/" + code;
+				const QString page = server() + "/r/" + code + "#seat=" + seat();
 				note->setText(tr("Joined. <a href=\"%1\">Open your room's dashboard</a>").arg(page.toHtmlEscaped()));
 				cells->setEnabled(false);
 				later->hide();
@@ -384,7 +384,8 @@ void TrackerController::leave() {
 
 void TrackerController::openDashboard() {
 	if (hasRoom()) {
-		QDesktopServices::openUrl(QUrl(server() + "/r/" + room()));
+		// The seat rides in the fragment, which browsers do not send to the server; the page keeps it and clears it
+		QDesktopServices::openUrl(QUrl(server() + "/r/" + room() + "#seat=" + seat()));
 	} else {
 		joinDialog();
 	}
