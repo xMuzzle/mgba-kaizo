@@ -262,7 +262,7 @@ void TrackerController::joinDialog() {
 	QVBoxLayout* layout = new QVBoxLayout(dialog);
 	const QString site = server();
 	QLabel* intro = new QLabel(tr("Enter your five-digit room code, or paste the invite link.<br>Your run then shows up on the room's dashboard while you play.<br><br>"
-		"No room yet? Create one at <a href=\"%1\">%1</a>").arg(site.toHtmlEscaped()), dialog);
+		"No room yet? <a href=\"%1\">Create one on Runboard</a>").arg((site + "/create").toHtmlEscaped()), dialog);
 	intro->setTextFormat(Qt::RichText);
 	intro->setOpenExternalLinks(true);
 	QLabel* codeLabel = new QLabel(tr("ROOM CODE"), dialog);
