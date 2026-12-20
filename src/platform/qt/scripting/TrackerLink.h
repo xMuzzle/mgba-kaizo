@@ -34,6 +34,9 @@ public:
 	int pending();
 	bool recv(QByteArray* out);
 	int state();
+	// GUI thread only: send binary messages instead of text, and how much is still waiting to go out
+	void setBinary(bool binary) { m_binary = binary; }
+	qint64 unsent() const { return m_socket ? m_socket->bytesToWrite() : 0; }
 
 signals:
 	void statusChanged(const QString&);
@@ -68,6 +71,7 @@ private:
 	QSslSocket* m_socket = nullptr;
 	QUrl m_url;
 	bool m_upgraded = false;
+	bool m_binary = false;
 	QByteArray m_key;
 	QByteArray m_buffer;
 	QByteArray m_fragment;

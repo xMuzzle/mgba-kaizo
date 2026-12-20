@@ -1726,6 +1726,10 @@ void Window::setupMenu(QMenuBar* menubar) {
 		m_actions.addAction(tr("Join or change room..."), "trackerJoin", m_tracker, &TrackerController::joinDialog, "tracker");
 		m_actions.addAction(tr("Open the room dashboard"), "trackerDashboard", m_tracker, &TrackerController::openDashboard, "tracker");
 		m_actions.addAction(tr("Leave the room"), "trackerLeave", m_tracker, &TrackerController::leave, "tracker");
+		Action* shareScreen = m_actions.addBooleanAction(tr("Share my screen with the room"), "trackerScreen", [this](bool share) {
+			m_tracker->setShareScreen(share);
+		}, "tracker");
+		shareScreen->setActive(m_tracker->shareScreen());
 	}
 #endif
 

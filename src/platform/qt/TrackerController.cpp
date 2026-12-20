@@ -21,6 +21,7 @@
 #include <functional>
 
 #include <QApplication>
+#include <QBuffer>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDialog>
@@ -30,6 +31,7 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -937,6 +939,7 @@ void TrackerController::onReset() {
 }
 
 void TrackerController::stop() {
+	stopScreen();
 	if (m_controller) {
 		disconnect(m_controller.get(), nullptr, this, nullptr);
 	}
@@ -1040,7 +1043,100 @@ void TrackerController::begin(const QString& key, const QString& link) {
 #endif
 	m_key = key;
 	m_linkBase = link;
+	startScreen();
 	fetchTracker();
+}
+
+bool TrackerController::shareScreen() const {
+	const QVariant share = m_config->getQtOption("shareScreen", TRACKER_GROUP);
+	return !share.isValid() || share.toBool();
+}
+
+void TrackerController::setShareScreen(bool share) {
+	if (share == shareScreen()) {
+		return;
+	}
+	m_config->setQtOption("shareScreen", share, TRACKER_GROUP);
+	if (share) {
+		startScreen();
+	} else {
+		stopScreen();
+	}
+}
+
+void TrackerController::startScreen() {
+#ifdef ENABLE_SCRIPTING
+	stopScreen();
+	if (!m_controller || m_key.isEmpty() || m_linkBase.isEmpty() || !shareScreen()) {
+		return;
+	}
+	if (!m_screen) {
+		m_screen = new TrackerLink(this);
+		m_screen->setBinary(true);
+	}
+	m_screenClock.start();
+	m_screenGrabAt = 0;
+	m_screenSentAt = -10000;
+	m_screenHash = 0;
+	m_screen->open(m_linkBase + "/api/k/" + m_key + "/screen/" + seat());
+	connect(m_controller.get(), &CoreController::frameAvailable, this, &TrackerController::onScreenFrame, Qt::UniqueConnection);
+#endif
+}
+
+void TrackerController::stopScreen() {
+#ifdef ENABLE_SCRIPTING
+	if (m_screen) {
+		m_screen->close();
+	}
+#endif
+	m_watched = false;
+}
+
+void TrackerController::onScreenFrame() {
+#ifdef ENABLE_SCRIPTING
+	if (!m_screen || !m_controller || !shareScreen()) {
+		return;
+	}
+	// The server answers every message with whether anyone in the room has this screen open
+	QByteArray reply;
+	while (m_screen->pending() > 0 && m_screen->recv(&reply)) {
+		m_watched = reply == "1";
+	}
+	if (m_screen->state() != 2) {
+		m_watched = false;
+		return;
+	}
+	const qint64 now = m_screenClock.elapsed();
+	if (!m_watched) {
+		// Nobody is watching: send no pictures, only ask again every two seconds
+		if (now - m_screenSentAt >= 2000) {
+			m_screenSentAt = now;
+			m_screen->send(QByteArray(1, '\0'));
+		}
+		return;
+	}
+	// About ten pictures a second, fewer if the connection cannot keep up
+	if (now - m_screenGrabAt < 100 || m_screen->unsent() > 0) {
+		return;
+	}
+	m_screenGrabAt = now;
+	const QImage image = m_controller->getPixels().convertToFormat(QImage::Format_RGB888);
+	if (image.isNull()) {
+		return;
+	}
+	const uint hash = qHash(QByteArray::fromRawData(reinterpret_cast<const char*>(image.constBits()), image.sizeInBytes()));
+	if (hash == m_screenHash && now - m_screenSentAt < 2000) {
+		return; // the picture has not changed
+	}
+	m_screenHash = hash;
+	m_screenSentAt = now;
+	QByteArray png;
+	QBuffer buffer(&png);
+	buffer.open(QIODevice::WriteOnly);
+	if (image.save(&buffer, "PNG", 40) && png.size() <= 120000) {
+		m_screen->send(png);
+	}
+#endif
 }
 
 QString TrackerController::cachePath() const {

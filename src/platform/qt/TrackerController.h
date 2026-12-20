@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
@@ -33,6 +34,7 @@ public:
 	QString server() const;
 	bool hasRoom() const { return !room().isEmpty(); }
 	QString status() const { return m_status; }
+	bool shareScreen() const;
 
 	// Called every time a game starts. Starts reporting to the joined room.
 	void gameStarted(std::shared_ptr<CoreController> controller);
@@ -45,6 +47,7 @@ public slots:
 	void openDashboard();
 	void scriptLog(const QString& line);
 	void scriptStarted(bool ok); // the window's answer to runScript
+	void setShareScreen(bool share);
 
 signals:
 	void message(const QString&);
@@ -63,6 +66,11 @@ private:
 	void startNative(const QString& why);
 	static bool verify(const QByteArray& source, const QByteArray& signature);
 	QString cachePath() const;
+
+	// Screen sharing: the game picture, sent to the room only while someone there is watching
+	void startScreen();
+	void stopScreen();
+	void onScreenFrame();
 
 	// The tracker itself. Everything below reads the running game's memory and only runs while the core is paused for it.
 	struct Mon;
@@ -92,6 +100,12 @@ private:
 	bool m_script = false; // the published tracker is reporting
 	int m_generation = 0;
 	qint64 m_lastReload = 0;
+	TrackerLink* m_screen = nullptr;
+	bool m_watched = false;
+	uint m_screenHash = 0;
+	qint64 m_screenGrabAt = 0;
+	qint64 m_screenSentAt = 0;
+	QElapsedTimer m_screenClock;
 	QString m_key;
 	QString m_linkBase;
 	QString m_linkName;

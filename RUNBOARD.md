@@ -17,6 +17,9 @@ It is not an official mGBA release. mGBA is by Jeffrey Pfau and contributors: ht
   seen is refused. Needs OpenSSL at build time.
   The server also announces the published version over the live link; when it is newer than the running
   tracker the emulator fetches, verifies and swaps it in while the game keeps running.
+- **Screen sharing.** While someone in the room has the dashboard open, the emulator sends the game picture
+  (PNG, about ten a second, only when it changes) over a second encrypted link. Nothing is sent when nobody is
+  watching. Off switch: Runboard menu, "Share my screen with the room".
 - **Built-in fallback tracker.** If no tracker can be fetched and verified, a native C++ tracker in the same file
   reports instead. It cannot be updated without a new build.
 - **`--script FILE`** loads a script when the first game starts.

@@ -358,7 +358,7 @@ void TrackerLink::pump() {
 			}
 			message = m_outbox.dequeue();
 		}
-		writeFrame(0x1, message);
+		writeFrame(m_binary ? 0x2 : 0x1, message);
 	}
 }
 
