@@ -91,6 +91,7 @@ private:
 	bool m_running = false; // the built-in tracker is reporting
 	bool m_script = false; // the published tracker is reporting
 	int m_generation = 0;
+	qint64 m_lastReload = 0;
 	QString m_key;
 	QString m_linkBase;
 	QString m_linkName;

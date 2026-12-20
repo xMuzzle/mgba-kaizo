@@ -1157,6 +1157,22 @@ void TrackerController::scriptStarted(bool ok) {
 }
 
 void TrackerController::scriptLog(const QString& line) {
+	if (m_script && line == QLatin1String("runboard:update")) {
+		// The server said over the live link that a newer tracker is published. Fetch it, check its signature
+		// and swap it in while the game keeps running. At most once every ten minutes, so a tracker that cannot
+		// be fetched or verified does not make this loop.
+		const qint64 now = QDateTime::currentSecsSinceEpoch();
+		if (now - m_lastReload >= 600) {
+			m_lastReload = now;
+			const int generation = m_generation;
+			QTimer::singleShot(0, this, [this, generation]() {
+				if (generation == m_generation && m_controller) {
+					begin(m_key, m_linkBase);
+				}
+			});
+		}
+		return;
+	}
 	if (m_script) {
 		// The rolling save is routine and mGBA already says when a state is saved
 		setStatus(line, !line.startsWith(QLatin1String("autosave")));

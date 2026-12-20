@@ -15,6 +15,8 @@ It is not an official mGBA release. mGBA is by Jeffrey Pfau and contributors: ht
   matches the public key compiled into `src/platform/qt/TrackerController.cpp`. The private key is not on the
   server. A verified copy is kept for when the server cannot be reached, and an older version than one already
   seen is refused. Needs OpenSSL at build time.
+  The server also announces the published version over the live link; when it is newer than the running
+  tracker the emulator fetches, verifies and swaps it in while the game keeps running.
 - **Built-in fallback tracker.** If no tracker can be fetched and verified, a native C++ tracker in the same file
   reports instead. It cannot be updated without a new build.
 - **`--script FILE`** loads a script when the first game starts.
