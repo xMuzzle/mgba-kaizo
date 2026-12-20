@@ -111,6 +111,25 @@ Window::Window(CoreManager* manager, ConfigController* config, int playerId, QWi
 			}
 		});
 		connect(m_tracker, &TrackerController::needsReload, this, &Window::trackerReload);
+		connect(m_tracker, &TrackerController::runScript, this, [this](const QByteArray& source) {
+			if (!m_controller) {
+				m_tracker->scriptStarted(false);
+				return;
+			}
+			if (!m_scripting) {
+				m_scripting = std::make_unique<ScriptingController>();
+				m_scripting->setController(m_controller);
+			}
+			connect(m_scripting.get(), &ScriptingController::log, m_tracker, &TrackerController::scriptLog, static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection));
+			connect(m_scripting.get(), &ScriptingController::warn, m_tracker, &TrackerController::scriptLog, static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection));
+			VFileDevice vf(source);
+			m_tracker->scriptStarted(m_scripting->load(vf, QStringLiteral("runboard-tracker")));
+		});
+		connect(m_tracker, &TrackerController::stopScript, this, [this]() {
+			if (m_scripting) {
+				m_scripting->reset();
+			}
+		});
 		QTimer::singleShot(600, m_tracker, &TrackerController::promptIfUnset);
 	}
 #endif
@@ -2187,7 +2206,9 @@ void Window::setController(CoreController* controller, const QString& fname) {
 
 #ifdef ENABLE_SCRIPTING
 	QVariant startScript = m_config->takeArgvOption(QString("script"));
-	if (startScript.canConvert(QMetaType::QString) && !m_scripting) {
+	// Runboard: the script engine has to be attached before the game's thread starts. Attached later, the thread
+	// may never install its per-frame hook and the tracker would load but never run.
+	if ((startScript.canConvert(QMetaType::QString) || m_tracker) && !m_scripting) {
 		m_scripting = std::make_unique<ScriptingController>();
 	}
 	if (m_scripting) {

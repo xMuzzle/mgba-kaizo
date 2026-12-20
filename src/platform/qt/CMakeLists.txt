@@ -422,6 +422,15 @@ if(QT_STATIC)
 	endif()
 endif()
 target_link_libraries(${BINARY_NAME}-qt ${PLATFORM_LIBRARY} ${BINARY_NAME} ${QT_LIBRARIES})
+
+# Runboard: the published tracker is only run if its Ed25519 signature checks out, which needs OpenSSL
+find_package(OpenSSL COMPONENTS Crypto)
+if(OPENSSL_FOUND)
+	target_compile_definitions(${BINARY_NAME}-qt PRIVATE RUNBOARD_VERIFY)
+	target_link_libraries(${BINARY_NAME}-qt OpenSSL::Crypto)
+else()
+	message(WARNING "OpenSSL not found: this build can only use the built-in Runboard tracker")
+endif()
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "${CPACK_DEBIAN_PACKAGE_DEPENDS}" PARENT_SCOPE)
 
 if(UNIX AND NOT APPLE)

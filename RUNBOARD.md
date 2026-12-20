@@ -10,9 +10,13 @@ It is not an official mGBA release. mGBA is by Jeffrey Pfau and contributors: ht
 - **Encrypted live link.** A persistent WebSocket over TLS to the tracker server
   (`src/platform/qt/scripting/TrackerLink.cpp`), exposed to scripts as the global `link`
   (`src/script/link.c`). Unencrypted links are refused except to this computer.
-- **Built-in tracker.** The tracker is native C++ (`src/platform/qt/TrackerController.cpp`): it reads the game's
-  memory a few times a second and sends changes to the room. It asks the server only where to connect
-  (`/r/<code>/link.json`); no code is downloaded and no script runs.
+- **Signed tracker, updated without a new build.** When a game starts the emulator fetches the tracker
+  (`/tracker.lua`) and its signature (`/tracker.sig`) from the server and runs it only if the Ed25519 signature
+  matches the public key compiled into `src/platform/qt/TrackerController.cpp`. The private key is not on the
+  server. A verified copy is kept for when the server cannot be reached, and an older version than one already
+  seen is refused. Needs OpenSSL at build time.
+- **Built-in fallback tracker.** If no tracker can be fetched and verified, a native C++ tracker in the same file
+  reports instead. It cannot be updated without a new build.
 - **`--script FILE`** loads a script when the first game starts.
 - **mGBA's own updater is off**, so this build is never replaced by an official one.
 

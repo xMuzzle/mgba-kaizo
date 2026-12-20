@@ -21,11 +21,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Dependencies
-        run: brew install qt@5 lua@5.4 libzip libpng libepoxy sqlite
+        run: brew install qt@5 lua@5.4 libzip libpng libepoxy sqlite openssl@3
       - name: Build
         run: |
           mkdir build && cd build
-          cmake .. $CMAKE_COMMON -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5);$(brew --prefix lua@5.4)"
+          cmake .. $CMAKE_COMMON -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5);$(brew --prefix lua@5.4)" -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
           make -j4
       - name: Package
         run: |
@@ -45,7 +45,7 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake build-essential qtbase5-dev qtmultimedia5-dev qttools5-dev qttools5-dev-tools \
+          sudo apt-get install -y cmake build-essential libssl-dev qtbase5-dev qtmultimedia5-dev qttools5-dev qttools5-dev-tools \
             libqt5opengl5-dev libqt5svg5-dev liblua5.4-dev libpng-dev zlib1g-dev libzip-dev libsqlite3-dev libepoxy-dev \
             libgl1-mesa-dev libpulse-dev libfuse2 file zipcmp zipmerge ziptool
       - name: Build

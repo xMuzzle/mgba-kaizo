@@ -79,9 +79,14 @@ bool ScriptingController::load(VFileDevice& vf, const QString& name) {
 	}
 	QByteArray utf8 = name.toUtf8();
 	CoreController::Interrupter interrupter(m_controller);
+	// Runboard: only announce "unpaused" if the game really was paused. Announcing it to a running game restarts
+	// the audio output, which can leave it dead; the game then waits on audio sync forever and stops producing frames.
+	const bool wasPaused = m_controller && m_controller->isPaused();
 	if (m_controller) {
 		m_controller->setSync(false);
-		m_controller->unpaused();
+		if (wasPaused) {
+			m_controller->unpaused();
+		}
 	}
 	bool ok = true;
 	if (!m_activeEngine->load(m_activeEngine, utf8.constData(), vf) || !m_activeEngine->run(m_activeEngine)) {
@@ -89,7 +94,7 @@ bool ScriptingController::load(VFileDevice& vf, const QString& name) {
 	}
 	if (m_controller) {
 		m_controller->setSync(true);
-		if (m_controller->isPaused()) {
+		if (wasPaused && m_controller->isPaused()) {
 			m_controller->paused();
 		}
 	}

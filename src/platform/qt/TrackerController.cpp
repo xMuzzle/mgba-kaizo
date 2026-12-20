@@ -11,6 +11,10 @@
 #include "scripting/TrackerLink.h"
 #endif
 
+#ifdef RUNBOARD_VERIFY
+#include <openssl/evp.h>
+#endif
+
 #include <mgba/core/core.h>
 #include <mgba/core/thread.h>
 
@@ -22,6 +26,8 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QJsonDocument>
@@ -33,6 +39,7 @@
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStringList>
 #include <QTimer>
 #include <QUrl>
@@ -199,6 +206,11 @@ private:
 
 static const char* const TRACKER_GROUP = "tracker";
 static const char* const DEFAULT_SERVER = "https://runboard.tgc-server.com";
+// The public half of the key Runboard's tracker is signed with (Ed25519). Only a tracker carrying that signature is run.
+static const unsigned char TRACKER_KEY[32] = {
+	0x50, 0x3b, 0x67, 0xfc, 0x69, 0xd2, 0xf8, 0xa9, 0xaa, 0x2b, 0x01, 0xab, 0x8f, 0x52, 0x3f, 0xa1,
+	0x15, 0x0b, 0xf4, 0xad, 0xa0, 0x79, 0x0f, 0x51, 0x3d, 0xbf, 0x06, 0xb9, 0xde, 0x99, 0x21, 0x90
+};
 
 TrackerController::TrackerController(ConfigController* config, QWidget* window)
 	: QObject(window)
@@ -242,6 +254,9 @@ QString TrackerController::seat() {
 void TrackerController::setStatus(const QString& status, bool show) {
 	m_status = status;
 	emit statusChanged(status);
+	if (qEnvironmentVariableIsSet("RUNBOARD_DEBUG")) {
+		qInfo("Runboard: %s", qUtf8Printable(status));
+	}
 	if (show) {
 		emit message(tr("Runboard: %1").arg(status));
 	}
@@ -926,6 +941,11 @@ void TrackerController::stop() {
 		disconnect(m_controller.get(), nullptr, this, nullptr);
 	}
 	m_controller.reset();
+	++m_generation;
+	if (m_script) {
+		m_script = false;
+		emit stopScript();
+	}
 	m_running = false;
 	m_linkName.clear();
 #ifdef ENABLE_SCRIPTING
@@ -988,7 +1008,7 @@ void TrackerController::fetchRoom() {
 		// The link must be encrypted unless it stays on this computer
 		const bool safe = link.scheme() == QLatin1String("wss") || (link.scheme() == QLatin1String("ws") && local);
 		if (reply->error() != QNetworkReply::NoError || http != 200 || !QRegularExpression("^[0-9a-f]{16}$").match(key).hasMatch() || !safe) {
-			if (!m_running) {
+			if (!m_running && !m_script && m_key.isEmpty()) {
 				setStatus(tr("could not reach the server; will try again when the game restarts"));
 			}
 			return;
@@ -996,13 +1016,155 @@ void TrackerController::fetchRoom() {
 		m_config->setQtOption("key", key, TRACKER_GROUP);
 		m_config->setQtOption("link", link.toString(), TRACKER_GROUP);
 		m_config->setQtOption("keyRoom", asked, TRACKER_GROUP);
-		if (!m_running || key != m_key || link.toString() != m_linkBase) {
+		if ((!m_running && !m_script) || key != m_key || link.toString() != m_linkBase) {
 			begin(key, link.toString());
 		}
 	});
 }
 
 void TrackerController::begin(const QString& key, const QString& link) {
+	if (!m_controller) {
+		return;
+	}
+	// Drop whatever was reporting for the previous key
+	++m_generation;
+	if (m_script) {
+		m_script = false;
+		emit stopScript();
+	}
+	m_running = false;
+#ifdef ENABLE_SCRIPTING
+	if (m_link) {
+		m_link->close();
+	}
+#endif
+	m_key = key;
+	m_linkBase = link;
+	fetchTracker();
+}
+
+QString TrackerController::cachePath() const {
+	return QDir(ConfigController::configDir()).filePath("runboard-tracker.lua");
+}
+
+bool TrackerController::verify(const QByteArray& source, const QByteArray& signature) {
+#ifdef RUNBOARD_VERIFY
+	if (signature.size() != 64 || source.isEmpty()) {
+		return false;
+	}
+	bool ok = false;
+	EVP_PKEY* key = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, TRACKER_KEY, sizeof(TRACKER_KEY));
+	EVP_MD_CTX* context = EVP_MD_CTX_new();
+	if (key && context && EVP_DigestVerifyInit(context, nullptr, nullptr, nullptr, key) == 1) {
+		ok = EVP_DigestVerify(context, reinterpret_cast<const unsigned char*>(signature.constData()), signature.size(),
+			reinterpret_cast<const unsigned char*>(source.constData()), source.size()) == 1;
+	}
+	EVP_MD_CTX_free(context);
+	EVP_PKEY_free(key);
+	return ok;
+#else
+	Q_UNUSED(source);
+	Q_UNUSED(signature);
+	return false;
+#endif
+}
+
+// The tracker is published on the server so fixes reach players without a new emulator. It is fetched every time a
+// game starts, checked against the signature, and kept for when the server cannot be reached.
+void TrackerController::fetchTracker() {
+#if defined(ENABLE_SCRIPTING) && defined(RUNBOARD_VERIFY)
+	const int generation = m_generation;
+	QNetworkRequest request(QUrl(server() + "/tracker.lua"));
+	request.setTransferTimeout(8000);
+	QNetworkReply* reply = m_net.get(request);
+	connect(reply, &QNetworkReply::finished, this, [this, reply, generation]() {
+		reply->deleteLater();
+		if (generation != m_generation) {
+			return;
+		}
+		const QByteArray source = reply->readAll();
+		if (reply->error() != QNetworkReply::NoError || source.isEmpty()) {
+			useTracker(QByteArray(), QByteArray(), false);
+			return;
+		}
+		QNetworkRequest request(QUrl(server() + "/tracker.sig"));
+		request.setTransferTimeout(8000);
+		QNetworkReply* second = m_net.get(request);
+		connect(second, &QNetworkReply::finished, this, [this, second, source, generation]() {
+			second->deleteLater();
+			if (generation != m_generation) {
+				return;
+			}
+			useTracker(source, second->error() == QNetworkReply::NoError ? second->readAll() : QByteArray(), true);
+		});
+	});
+#else
+	startNative(QString());
+#endif
+}
+
+static int trackerVersion(const QByteArray& source) {
+	const QRegularExpressionMatch match = QRegularExpression("(?m)^local VERSION = (\\d+)").match(QString::fromUtf8(source.left(400)));
+	return match.hasMatch() ? match.captured(1).toInt() : 0;
+}
+
+void TrackerController::useTracker(const QByteArray& fetched, const QByteArray& fetchedSignature, bool fresh) {
+	QByteArray source = fetched, signature = fetchedSignature;
+	const int known = m_config->getQtOption("trackerVersion", TRACKER_GROUP).toInt();
+	// A fetched tracker must be signed and must not be older than one already seen here
+	bool good = fresh && verify(source, signature) && trackerVersion(source) >= known;
+	if (good) {
+		QSaveFile file(cachePath()), sig(cachePath() + ".sig");
+		if (file.open(QIODevice::WriteOnly) && sig.open(QIODevice::WriteOnly)) {
+			file.write(source);
+			sig.write(signature);
+			file.commit();
+			sig.commit();
+		}
+		m_config->setQtOption("trackerVersion", trackerVersion(source), TRACKER_GROUP);
+	} else {
+		// Offline, or what the server sent failed the check: use the copy kept from last time
+		QFile file(cachePath()), sig(cachePath() + ".sig");
+		if (file.open(QIODevice::ReadOnly) && sig.open(QIODevice::ReadOnly)) {
+			source = file.readAll();
+			signature = sig.readAll();
+			good = verify(source, signature);
+		}
+	}
+	if (!good) {
+		startNative(fresh ? tr("the published tracker failed its signature check; using the built-in one") : QString());
+		return;
+	}
+	const QUrl link(m_linkBase);
+	QString host = link.host();
+	const QByteArray header = QStringLiteral("RUNBOARD={host=\"%1\",key=\"%2\",link=\"%3\",seat=\"%4\"}\n")
+		.arg(host.remove(QRegularExpression("[^A-Za-z0-9.:-]")), m_key, link.toString(QUrl::FullyEncoded).remove(QRegularExpression("[\"\\\\\\n]")), seat()).toUtf8();
+	m_script = true;
+	emit runScript(header + source);
+}
+
+void TrackerController::scriptStarted(bool ok) {
+	if (!m_script) {
+		return;
+	}
+	if (ok) {
+		setStatus(tr("in the room, connecting…"));
+	} else {
+		m_script = false;
+		emit stopScript();
+		startNative(tr("the published tracker did not start; using the built-in one"));
+	}
+}
+
+void TrackerController::scriptLog(const QString& line) {
+	if (m_script) {
+		// The rolling save is routine and mGBA already says when a state is saved
+		setStatus(line, !line.startsWith(QLatin1String("autosave")));
+	}
+}
+
+// The tracker built into the emulator. It is the fallback: it cannot be updated without a new build.
+void TrackerController::startNative(const QString& why) {
 #ifdef ENABLE_SCRIPTING
 	if (!m_controller) {
 		return;
@@ -1011,8 +1173,6 @@ void TrackerController::begin(const QString& key, const QString& link) {
 		m_link = new TrackerLink(this);
 	}
 	m_link->close();
-	m_key = key;
-	m_linkBase = link;
 	m_linkName.clear();
 	m_frames = 0;
 	m_lastPush = -1000000000;
@@ -1025,10 +1185,9 @@ void TrackerController::begin(const QString& key, const QString& link) {
 	onReset();
 	connect(m_controller.get(), &CoreController::frameAvailable, this, &TrackerController::onFrame, Qt::UniqueConnection);
 	connect(m_controller.get(), &CoreController::didReset, this, &TrackerController::onReset, Qt::UniqueConnection);
-	setStatus(tr("in the room, connecting…"));
+	setStatus(why.isEmpty() ? tr("in the room, connecting…") : why);
 #else
-	Q_UNUSED(key);
-	Q_UNUSED(link);
+	Q_UNUSED(why);
 	setStatus(tr("this build cannot connect to Runboard"));
 #endif
 }

@@ -43,17 +43,26 @@ public slots:
 	void joinDialog();
 	void leave();
 	void openDashboard();
+	void scriptLog(const QString& line);
+	void scriptStarted(bool ok); // the window's answer to runScript
 
 signals:
 	void message(const QString&);
 	void statusChanged(const QString&);
 	void needsReload(); // the room changed while a game is running
+	void runScript(const QByteArray& source); // run this verified tracker in the script engine
+	void stopScript();
 
 private:
 	void setStatus(const QString& status, bool show = true);
 	QString seat();
 	void fetchRoom();
 	void begin(const QString& key, const QString& link);
+	void fetchTracker();
+	void useTracker(const QByteArray& source, const QByteArray& signature, bool fresh);
+	void startNative(const QString& why);
+	static bool verify(const QByteArray& source, const QByteArray& signature);
+	QString cachePath() const;
 
 	// The tracker itself. Everything below reads the running game's memory and only runs while the core is paused for it.
 	struct Mon;
@@ -79,7 +88,9 @@ private:
 
 	std::shared_ptr<CoreController> m_controller;
 	TrackerLink* m_link = nullptr;
-	bool m_running = false;
+	bool m_running = false; // the built-in tracker is reporting
+	bool m_script = false; // the published tracker is reporting
+	int m_generation = 0;
 	QString m_key;
 	QString m_linkBase;
 	QString m_linkName;
