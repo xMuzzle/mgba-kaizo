@@ -51,8 +51,8 @@
 using namespace QGBA;
 
 namespace {
-// The room code as five single-digit cells, like the code boxes on the Runboard site.
-// Digits only, shown as dots unless the player asks to see them (the window may be on a stream).
+// The room code as five single-character cells, like the code boxes on the Runboard site.
+// Letters and digits, capitalised, shown as dots unless the player asks to see them (the window may be on a stream).
 class CodeCells : public QObject {
 public:
 	static const int LENGTH = 5;
@@ -72,7 +72,7 @@ public:
 			cell->setInputMethodHints(Qt::ImhDigitsOnly);
 			cell->setContextMenuPolicy(Qt::NoContextMenu);
 			cell->setAttribute(Qt::WA_MacShowFocusRect, false);
-			cell->setAccessibleName(QObject::tr("Room code digit %1").arg(i + 1));
+			cell->setAccessibleName(QObject::tr("Room code character %1").arg(i + 1));
 			cell->setStyleSheet(QStringLiteral(
 				"QLineEdit { color: #ffb224; border: 1px solid #25404c; border-radius: 3px; padding: 0;"
 				" background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #11232d, stop:0.48 #11232d, stop:0.49 #07131a, stop:0.52 #07131a, stop:0.53 #11232d, stop:1 #11232d);"
@@ -93,13 +93,13 @@ public:
 		return code;
 	}
 
-	// Takes typed or pasted text; anything that is not a digit is dropped
+	// Takes typed or pasted text; anything that is not a letter or digit is dropped
 	void fill(const QString& text) {
 		QString digits;
-		QRegularExpressionMatch link = QRegularExpression("/r/([0-9]+)").match(text);
+		QRegularExpressionMatch link = QRegularExpression("/r/([A-Za-z0-9]+)").match(text);
 		for (QChar c : link.hasMatch() ? link.captured(1) : text) {
-			if (c >= QLatin1Char('0') && c <= QLatin1Char('9') && digits.size() < LENGTH) {
-				digits += c;
+			if (c.unicode() < 128 && c.isLetterOrNumber() && digits.size() < LENGTH) {
+				digits += c.toUpper();
 			}
 		}
 		for (int i = 0; i < LENGTH; ++i) {
@@ -186,8 +186,8 @@ protected:
 			return false;
 		}
 		const QString text = key->text();
-		if (text.size() == 1 && text[0] >= QLatin1Char('0') && text[0] <= QLatin1Char('9')) {
-			m_cells[i]->setText(text);
+		if (text.size() == 1 && text[0].unicode() < 128 && text[0].isLetterOrNumber()) {
+			m_cells[i]->setText(text.toUpper());
 			if (edited) {
 				edited();
 			}
@@ -284,7 +284,7 @@ void TrackerController::joinDialog() {
 	dialog->setWindowTitle(tr("Join a Runboard room"));
 	QVBoxLayout* layout = new QVBoxLayout(dialog);
 	const QString site = server();
-	QLabel* intro = new QLabel(tr("Enter your name and your five-digit room code.<br>"
+	QLabel* intro = new QLabel(tr("Enter your name and your five-character room code.<br>"
 		"No room yet? <a href=\"%1\">Create one on Runboard</a>").arg((site + "/create").toHtmlEscaped()), dialog);
 	intro->setTextFormat(Qt::RichText);
 	intro->setOpenExternalLinks(true);
@@ -351,7 +351,7 @@ void TrackerController::joinDialog() {
 		}
 		const QString code = cells->code();
 		if (code.size() != CodeCells::LENGTH) {
-			note->setText(tr("Enter all five digits of the room code."));
+			note->setText(tr("Enter all five characters of the room code."));
 			cells->focusFirstEmpty();
 			return;
 		}
