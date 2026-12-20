@@ -41,6 +41,7 @@
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QSaveFile>
 #include <QStringList>
 #include <QTimer>
@@ -264,8 +265,14 @@ void TrackerController::setStatus(const QString& status, bool show) {
 	}
 }
 
+QString TrackerController::displayName() const {
+	const QString name = m_config->getQtOption("name", TRACKER_GROUP).toString();
+	return QRegularExpression("^[A-Za-z0-9]{1,7}$").match(name).hasMatch() ? name : QString();
+}
+
 void TrackerController::promptIfUnset() {
-	if (hasRoom() || m_config->getQtOption("declined", TRACKER_GROUP).toBool()) {
+	// Also asked once of someone who joined before names were part of joining
+	if ((hasRoom() && !displayName().isEmpty()) || m_config->getQtOption("declined", TRACKER_GROUP).toBool()) {
 		return;
 	}
 	joinDialog();
@@ -277,7 +284,7 @@ void TrackerController::joinDialog() {
 	dialog->setWindowTitle(tr("Join a Runboard room"));
 	QVBoxLayout* layout = new QVBoxLayout(dialog);
 	const QString site = server();
-	QLabel* intro = new QLabel(tr("Enter your five-digit room code.<br>"
+	QLabel* intro = new QLabel(tr("Enter your name and your five-digit room code.<br>"
 		"No room yet? <a href=\"%1\">Create one on Runboard</a>").arg((site + "/create").toHtmlEscaped()), dialog);
 	intro->setTextFormat(Qt::RichText);
 	intro->setOpenExternalLinks(true);
@@ -286,6 +293,13 @@ void TrackerController::joinDialog() {
 	labelFont.setPixelSize(10);
 	labelFont.setLetterSpacing(QFont::PercentageSpacing, 112);
 	codeLabel->setFont(labelFont);
+	QLabel* nameLabel = new QLabel(tr("YOUR NAME"), dialog);
+	nameLabel->setFont(labelFont);
+	QLineEdit* nameEdit = new QLineEdit(displayName(), dialog);
+	nameEdit->setMaxLength(7);
+	nameEdit->setValidator(new QRegularExpressionValidator(QRegularExpression("[A-Za-z0-9]{0,7}"), nameEdit));
+	nameEdit->setPlaceholderText(tr("Up to 7 letters or digits"));
+	nameEdit->setMaximumWidth(220);
 	QHBoxLayout* row = new QHBoxLayout;
 	row->setSpacing(8);
 	CodeCells* cells = new CodeCells(dialog, row);
@@ -310,6 +324,9 @@ void TrackerController::joinDialog() {
 	QPushButton* later = buttons->addButton(hasRoom() ? tr("Cancel") : tr("Play without Runboard"), QDialogButtonBox::RejectRole);
 	layout->addWidget(intro);
 	layout->addSpacing(6);
+	layout->addWidget(nameLabel);
+	layout->addWidget(nameEdit);
+	layout->addSpacing(6);
 	layout->addWidget(codeLabel);
 	layout->addLayout(row);
 	layout->addWidget(note);
@@ -321,9 +338,15 @@ void TrackerController::joinDialog() {
 		}
 		dialog->reject();
 	});
-	connect(join, &QPushButton::clicked, dialog, [this, dialog, cells, note, join, later]() {
+	connect(join, &QPushButton::clicked, dialog, [this, dialog, cells, note, join, later, nameEdit]() {
 		if (join->property("done").toBool()) {
 			dialog->accept();
+			return;
+		}
+		const QString name = nameEdit->text();
+		if (name.isEmpty()) {
+			note->setText(tr("Enter the name to show on the board."));
+			nameEdit->setFocus();
 			return;
 		}
 		const QString code = cells->code();
@@ -340,12 +363,14 @@ void TrackerController::joinDialog() {
 		QNetworkRequest request(QUrl(server() + "/api/r/" + code + "/players"));
 		request.setTransferTimeout(8000);
 		QNetworkReply* reply = m_net.get(request);
-		connect(reply, &QNetworkReply::finished, dialog, [this, reply, note, join, later, cells, code]() {
+		connect(reply, &QNetworkReply::finished, dialog, [this, reply, note, join, later, cells, code, name, nameEdit]() {
 			reply->deleteLater();
 			join->setEnabled(true);
 			const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 			if (reply->error() == QNetworkReply::NoError && http == 200) {
-				const bool changed = code != room();
+				const bool changed = code != room() || name != displayName();
+				m_config->setQtOption("name", name, TRACKER_GROUP);
+				nameEdit->setEnabled(false);
 				m_config->setQtOption("room", code, TRACKER_GROUP);
 				m_config->setQtOption("declined", false, TRACKER_GROUP);
 				setStatus(tr("joined the room"));
@@ -368,8 +393,12 @@ void TrackerController::joinDialog() {
 			}
 		});
 	});
-	cells->complete = [join]() {
-		join->click();
+	cells->complete = [join, nameEdit]() {
+		if (nameEdit->text().isEmpty()) {
+			nameEdit->setFocus();
+		} else {
+			join->click();
+		}
 	};
 	cells->edited = [note]() {
 		note->clear();
@@ -384,7 +413,11 @@ void TrackerController::joinDialog() {
 		cells->fill(current);
 		complete.swap(cells->complete);
 	}
-	cells->focusFirstEmpty();
+	if (nameEdit->text().isEmpty()) {
+		nameEdit->setFocus();
+	} else {
+		cells->focusFirstEmpty();
+	}
 }
 
 void TrackerController::leave() {
@@ -760,6 +793,10 @@ bool TrackerController::nameChosen(mCore* core) const {
 }
 
 QString TrackerController::playerName(mCore* core) const {
+	const QString chosen = displayName();
+	if (!chosen.isEmpty()) {
+		return chosen;
+	}
 	const quint32 sb2 = r32(core, SB2P);
 	if (!inRam(sb2)) {
 		return QString();
@@ -1233,8 +1270,8 @@ void TrackerController::useTracker(const QByteArray& fetched, const QByteArray& 
 	}
 	const QUrl link(m_linkBase);
 	QString host = link.host();
-	const QByteArray header = QStringLiteral("RUNBOARD={host=\"%1\",key=\"%2\",link=\"%3\",seat=\"%4\"}\n")
-		.arg(host.remove(QRegularExpression("[^A-Za-z0-9.:-]")), m_key, link.toString(QUrl::FullyEncoded).remove(QRegularExpression("[\"\\\\\\n]")), seat()).toUtf8();
+	const QByteArray header = QStringLiteral("RUNBOARD={host=\"%1\",key=\"%2\",link=\"%3\",seat=\"%4\",name=\"%5\"}\n")
+		.arg(host.remove(QRegularExpression("[^A-Za-z0-9.:-]")), m_key, link.toString(QUrl::FullyEncoded).remove(QRegularExpression("[\"\\\\\\n]")), seat(), displayName()).toUtf8();
 	m_script = true;
 	emit runScript(header + source);
 }

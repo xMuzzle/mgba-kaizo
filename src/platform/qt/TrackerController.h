@@ -85,6 +85,7 @@ private:
 	void snapshot(mCore* core);
 	bool nameChosen(mCore* core) const;
 	QString playerName(mCore* core) const;
+	QString displayName() const;
 	void push(mCore* core);
 	void drainLink();
 

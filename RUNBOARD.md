@@ -5,7 +5,7 @@ It is not an official mGBA release. mGBA is by Jeffrey Pfau and contributors: ht
 
 ## What is different from mGBA 0.10.5
 
-- **Runboard menu and join window.** On first launch it asks for a room code. After that, starting
+- **Runboard menu and join window.** On first launch it asks for your name and a room code. The name is what the board shows; a new game is started under it. After that, starting
   Pokémon Emerald connects your run to the room's dashboard. There is no script to load.
 - **Encrypted live link.** A persistent WebSocket over TLS to the tracker server
   (`src/platform/qt/scripting/TrackerLink.cpp`), exposed to scripts as the global `link`
