@@ -1270,7 +1270,7 @@ void TrackerController::useTracker(const QByteArray& fetched, const QByteArray& 
 	}
 	const QUrl link(m_linkBase);
 	QString host = link.host();
-	const QByteArray header = QStringLiteral("RUNBOARD={host=\"%1\",key=\"%2\",link=\"%3\",seat=\"%4\",name=\"%5\"}\n")
+	const QByteArray header = QStringLiteral("RUNBOARD={host=\"%1\",key=\"%2\",link=\"%3\",seat=\"%4\",name=\"%5\",build=2}\n")
 		.arg(host.remove(QRegularExpression("[^A-Za-z0-9.:-]")), m_key, link.toString(QUrl::FullyEncoded).remove(QRegularExpression("[\"\\\\\\n]")), seat(), displayName()).toUtf8();
 	m_script = true;
 	emit runScript(header + source);
@@ -1303,6 +1303,18 @@ void TrackerController::scriptLog(const QString& line) {
 					begin(m_key, m_linkBase);
 				}
 			});
+		}
+		return;
+	}
+	if (m_script && line.startsWith(QLatin1String("runboard:room="))) {
+		// The room's creator replaced the room code. Remember the new one, so the join window and the dashboard
+		// link use it. Never shown: this window may be on a stream.
+		const QString code = line.mid(14);
+		if (QRegularExpression("^[A-Z0-9]{5}$").match(code).hasMatch() && hasRoom() && code != room()) {
+			if (m_config->getQtOption("keyRoom", TRACKER_GROUP).toString() == room()) {
+				m_config->setQtOption("keyRoom", code, TRACKER_GROUP);
+			}
+			m_config->setQtOption("room", code, TRACKER_GROUP);
 		}
 		return;
 	}
